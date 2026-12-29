@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
 import { deleteProject, listProjects, newProject, saveProject, type StoredProject, type StoredTrack } from './persistence'
+import { listCloudProjects, saveProjectToCloud } from './cloudPersistence'
 import { exportWav } from './audioEngine'
 import { supabase } from './lib/supabase'
 
@@ -26,6 +27,7 @@ const getYouTubeVideoId = (value:string):string|null => {
 export function StudioApp() {
   const [project,setProject]=useState<StoredProject>(()=>newProject())
   const [projects,setProjects]=useState<StoredProject[]>([])
+  const [cloudUserId,setCloudUserId]=useState<string|null>(null)
   const [tracks,setTracks]=useState<Track[]>([]),[waveforms,setWaveforms]=useState<Record<string,number[]>>({})
   const [playing,setPlaying]=useState(false),[recording,setRecording]=useState(false)
   const [position,setPosition]=useState(0),[zoom,setZoom]=useState(1),[master,setMaster]=useState(82)
@@ -54,17 +56,45 @@ export function StudioApp() {
     })).then(entries=>{if(!cancelled)setWaveforms(Object.fromEntries(entries))}).finally(()=>{void context.close()})
     return()=>{cancelled=true}
   },[waveformKey])
-  const refreshProjects=useCallback(async()=>{try{setProjects(await listProjects())}catch{setNotice('Stockage local indisponible dans ce navigateur.')}},[])
-  useEffect(()=>{void refreshProjects(); return ()=>{tracks.forEach(t=>URL.revokeObjectURL(t.url));stream.current?.getTracks().forEach(t=>t.stop())}},[])
+  const refreshProjects=useCallback(async()=>{
+    try {
+      const local = await listProjects()
+      if (supabase && cloudUserId) {
+        try {
+          const cloud = await listCloudProjects(supabase)
+          const merged = new Map(local.map(item => [item.id, item]))
+          cloud.forEach(item => merged.set(item.id, item))
+          const all = Array.from(merged.values()).sort((a,b) => b.updatedAt-a.updatedAt)
+          setProjects(all)
+          for (const item of cloud) await saveProject(item)
+        } catch { setProjects(local); setNotice('Cloud indisponible : tes projets locaux restent accessibles.') }
+      } else setProjects(local)
+    } catch { setNotice('Stockage local indisponible dans ce navigateur.') }
+  },[cloudUserId])
+  useEffect(()=>{
+    if (!supabase) { void refreshProjects(); return }
+    void supabase.auth.getSession().then(({data})=>setCloudUserId(data.session?.user.id||null))
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,session)=>setCloudUserId(session?.user.id||null))
+    void refreshProjects()
+    return ()=>{subscription.unsubscribe();tracks.forEach(t=>URL.revokeObjectURL(t.url));stream.current?.getTracks().forEach(t=>t.stop())}
+  },[])
   useEffect(()=>{
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
     setSaving('Enregistrement…')
     saveTimer.current=window.setTimeout(async()=>{
-      try{await saveProject({...project, name:project.name.trim()||'Sans titre', bpm, tracks:tracks.map(({url,...t})=>t)});setSaving('Sauvegardé localement');void refreshProjects()}
-      catch{setSaving('Échec de sauvegarde');setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.')}
+      const snapshot={...project, name:project.name.trim()||'Sans titre', bpm, tracks:tracks.map(({url,...t})=>t)}
+      try {
+        await saveProject(snapshot)
+        setProjects(await listProjects())
+        if (supabase && cloudUserId) {
+          setSaving('Synchronisation cloud…')
+          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud') }
+          catch { setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé. Vérifie ta connexion ; ta copie locale est conservée.') }
+        } else setSaving('Sauvegardé localement')
+      } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
     },500)
     return()=>{if(saveTimer.current)window.clearTimeout(saveTimer.current)}
-  },[project,tracks,bpm,refreshProjects])
+  },[project,tracks,bpm,cloudUserId])
 
   useEffect(()=>{
     if(!playing)return
@@ -163,7 +193,7 @@ export function StudioApp() {
       <footer><span>© 2026 SQD STUDIO</span><span>FAIT POUR LES CRÉATEURS, PAR LES CRÉATEURS.</span><button onClick={()=>setNotice('SQD STUDIO — version locale améliorée.')}><CircleHelp size={13}/> Besoin d’aide ?</button></footer>
     </main>
     <input ref={fileInput} className="hidden-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac,.aac" multiple onChange={e=>{if(e.target.files)importFiles(e.target.files);e.currentTarget.value=''}}/>
-    {showProjects&&<div className="modal-backdrop" onClick={()=>setShowProjects(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Mes projets</h2><button className="icon-btn" onClick={()=>setShowProjects(false)}><X/></button></div><button className="primary-btn" onClick={createProject}><Plus size={16}/> Nouveau projet</button><div className="project-list">{projects.map(p=><div className="project-entry" key={p.id}><button className="project-open" onClick={()=>void loadProject(p)}><FolderOpen size={17}/><span><b>{p.name}</b><small>{p.tracks.length} piste(s) · modifié le {new Date(p.updatedAt).toLocaleString('fr-FR')}</small></span></button><button className="mini-icon" title="Dupliquer" onClick={()=>void duplicateProject(p)}><Copy size={15}/></button><button className="mini-icon remove" title="Supprimer" onClick={()=>void removeProject(p)}><Trash2 size={15}/></button></div>)}</div><p className="modal-note">Stockage local à ce navigateur et à cet appareil. Ce n’est pas encore un compte cloud.</p></div></div>}
+    {showProjects&&<div className="modal-backdrop" onClick={()=>setShowProjects(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Mes projets</h2><button className="icon-btn" onClick={()=>setShowProjects(false)}><X/></button></div><button className="primary-btn" onClick={createProject}><Plus size={16}/> Nouveau projet</button><div className="project-list">{projects.map(p=><div className="project-entry" key={p.id}><button className="project-open" onClick={()=>void loadProject(p)}><FolderOpen size={17}/><span><b>{p.name}</b><small>{p.tracks.length} piste(s) · modifié le {new Date(p.updatedAt).toLocaleString('fr-FR')}</small></span></button><button className="mini-icon" title="Dupliquer" onClick={()=>void duplicateProject(p)}><Copy size={15}/></button><button className="mini-icon remove" title="Supprimer" onClick={()=>void removeProject(p)}><Trash2 size={15}/></button></div>)}</div><p className="modal-note">{cloudUserId?'Tes projets sont synchronisés avec ton compte et conservés aussi sur cet appareil.':'Connecte-toi pour synchroniser tes projets et fichiers audio dans ton espace cloud.'}</p></div></div>}
     {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Ajouter une référence YouTube</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div><label className="modal-label">Colle un lien YouTube</label><input className="modal-input" value={youtube} onChange={e=>setYoutube(e.target.value)} placeholder="https://youtube.com/watch?v=…"/>{youtube.trim()&&!getYouTubeVideoId(youtube)&&<p className="auth-error">Lien YouTube non reconnu. Utilise un lien youtube.com/watch, youtu.be, /shorts ou /live.</p>}{getYouTubeVideoId(youtube)&&<div style={{position:'relative',width:'100%',paddingTop:'56.25%',marginTop:14,background:'#08080c',borderRadius:8,overflow:'hidden'}}><iframe title="Lecteur YouTube" src={'https://www.youtube-nocookie.com/embed/'+getYouTubeVideoId(youtube)} style={{position:'absolute',inset:0,width:'100%',height:'100%',border:0}} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/></div>}<p className="modal-note">Le lecteur YouTube officiel te permet d'écouter la référence dans SQD STUDIO. YouTube ne fournit pas le fichier audio à mixer dans les pistes : pour éditer et mixer le son, importe un fichier audio que tu as le droit d'utiliser.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Fermer</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Choisir un fichier audio</button></div></div></div>}
     <div className="toast" role="status"><span className="toast-mark"><AudioLines size={14}/></span>{notice}</div>
   </div>
