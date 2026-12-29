@@ -1,9 +1,9 @@
-import type { StoredTrack } from './persistence'
+import type { MasteringSettings, StoredTrack } from './persistence'
 function writeString(view: DataView, offset: number, value: string) {
   for (let i=0;i<value.length;i++) view.setUint8(offset+i, value.charCodeAt(i))
 }
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
-export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob> {
+export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: MasteringSettings): Promise<Blob> {
   const hasSolo = tracks.some(t => t.solo)
   const active = tracks.filter(t => !t.muted && (!hasSolo || t.solo) && t.blob.size)
   if (!active.length) throw new Error('Aucune piste audio à exporter.')
@@ -20,6 +20,8 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
   const frames = Math.ceil(duration * sampleRate), channels = 2, dataBytes = frames * channels * 2
   if (!Number.isSafeInteger(frames) || dataBytes > 0xffffffff - 36) throw new Error('Ce mixage est trop volumineux pour un fichier WAV standard. Réduis la durée du projet.')
   const output = new OfflineAudioContext(channels, frames, sampleRate)
+  const masterBus=output.createGain()
+  masterBus.connect(output.destination)
   for (const {track,buffer} of decoded) {
     const fx = {...{tone:100,echo:0,reverb:0,pan:0},...track.effects}
     const source = output.createBufferSource(); source.buffer = buffer
@@ -41,10 +43,19 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
     for(let c=0;c<2;c++){const data=impulse.getChannelData(c);for(let i=0;i<impulseLength;i++)data[i]=(Math.random()*2-1)*Math.pow(1-i/impulseLength,2.4)}
     convolver.buffer=impulse
     const reverbWet=output.createGain(); reverbWet.gain.value=clamp(fx.reverb,0,100)/100*0.55
-    source.connect(filter);filter.connect(gain);gain.connect(panner);panner.connect(output.destination)
-    panner.connect(delay);delay.connect(echoWet);echoWet.connect(output.destination);delay.connect(feedback);feedback.connect(delay)
-    panner.connect(convolver);convolver.connect(reverbWet);reverbWet.connect(output.destination)
+    source.connect(filter);filter.connect(gain);gain.connect(panner);panner.connect(masterBus)
+    panner.connect(delay);delay.connect(echoWet);echoWet.connect(masterBus);delay.connect(feedback);feedback.connect(delay)
+    panner.connect(convolver);convolver.connect(reverbWet);reverbWet.connect(masterBus)
     source.start(Math.max(0,track.offset))
+  }
+  if(mastering){
+    const highpass=output.createBiquadFilter();highpass.type='highpass';highpass.frequency.value=28
+    const bass=output.createBiquadFilter();bass.type='lowshelf';bass.frequency.value=120;bass.gain.value=clamp(mastering.bass,-6,6)
+    const presence=output.createBiquadFilter();presence.type='peaking';presence.frequency.value=3200;presence.Q.value=0.8;presence.gain.value=clamp(mastering.presence,-6,6)
+    const compressor=output.createDynamicsCompressor(), intensity=clamp(mastering.intensity,0,100)/100
+    compressor.threshold.value=-12-12*intensity;compressor.knee.value=6;compressor.ratio.value=2+intensity*6;compressor.attack.value=0.003;compressor.release.value=0.18
+    const limiter=output.createDynamicsCompressor();limiter.threshold.value=-1.2;limiter.knee.value=0;limiter.ratio.value=20;limiter.attack.value=0.001;limiter.release.value=0.08
+    masterBus.disconnect();masterBus.connect(highpass);highpass.connect(bass);bass.connect(presence);presence.connect(compressor);compressor.connect(limiter);limiter.connect(output.destination)
   }
   const rendered=await output.startRendering(), wav=new ArrayBuffer(44+dataBytes), view=new DataView(wav)
   writeString(view,0,'RIFF');view.setUint32(4,36+dataBytes,true);writeString(view,8,'WAVE')
