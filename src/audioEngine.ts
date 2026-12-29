@@ -2,7 +2,7 @@ import type { StoredTrack } from './persistence'
 function writeString(view: DataView, offset: number, value: string) {
   for (let i=0;i<value.length;i++) view.setUint8(offset+i, value.charCodeAt(i))
 }
-export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob> {
+export async function exportWav(tracks: StoredTrack[], master = 1, tone = 100, echo = 0): Promise<Blob> {
   const hasSolo = tracks.some(t => t.solo);
   const active = tracks.filter(t => !t.muted && (!hasSolo || t.solo) && t.blob.size);
   if (!active.length) throw new Error('Aucune piste audio à exporter.');
@@ -27,9 +27,21 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
   for (const {track,buffer} of decoded) {
     const source = output.createBufferSource();
     source.buffer = buffer;
+    const filter = output.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 300 + Math.max(0,Math.min(100,tone)) * 197;
     const gain = output.createGain();
-    gain.gain.value = Math.max(0,Math.min(1,track.volume/100))*master;
-    source.connect(gain).connect(output.destination);
+    gain.gain.value = Math.max(0,Math.min(1,track.volume/100))*Math.max(0,Math.min(1,master));
+    const delay = output.createDelay(1.5);
+    delay.delayTime.value = 0.28;
+    const wet = output.createGain();
+    wet.gain.value = Math.max(0,Math.min(0.65,echo / 100 * 0.65));
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(output.destination);
+    gain.connect(delay);
+    delay.connect(wet);
+    wet.connect(output.destination);
     source.start(Math.max(0,track.offset));
   }
   const rendered = await output.startRendering();
