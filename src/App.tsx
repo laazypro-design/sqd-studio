@@ -224,11 +224,34 @@ export function StudioApp() {
       else if(event.key.toLowerCase()==='r'&&!event.ctrlKey&&!event.metaKey){event.preventDefault();if(recording)stopRec();else void startRec()}
       else if((event.key==='Delete'||event.key==='Backspace')&&selected){event.preventDefault();remove(selected)}
       else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='d'&&selected){event.preventDefault();duplicateTrack(selected)}
-      else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();void saveProject({...project,bpm,tracks:tracks.map(({url,...t})=>t)}).then(()=>{setSaving('Sauvegardé localement');void refreshProjects()}).catch(()=>{setSaving('Échec de sauvegarde');setNotice('Échec de sauvegarde.')})}
+      else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){
+        event.preventDefault()
+        if(saveTimer.current!==null){window.clearTimeout(saveTimer.current);saveTimer.current=null}
+        const snapshot={...project,name:project.name.trim()||'Sans titre',bpm,tracks:tracks.map(({url,...t})=>t)}
+        void (async()=>{
+          try{
+            await saveProject(snapshot)
+            setProjects(await listProjects())
+            if(supabase&&cloudUserId){
+              setSaving('Synchronisation cloud…')
+              try{
+                await saveProjectToCloud(supabase,snapshot,cloudUserId)
+                setSaving('Sauvegardé dans le cloud')
+              }catch{
+                setSaving('Sauvegardé localement')
+                setNotice('Cloud non synchronisé. Vérifie ta connexion ; ta copie locale est conservée.')
+              }
+            }else setSaving('Sauvegardé localement')
+          }catch{
+            setSaving('Échec de sauvegarde')
+            setNotice('Échec de sauvegarde : vérifie ton stockage local.')
+          }
+        })()
+      }
     }
     window.addEventListener('keydown',onKeyDown)
     return()=>window.removeEventListener('keydown',onKeyDown)
-  },[playing,recording,selected,tracks,project,bpm,master])
+  },[playing,recording,selected,tracks,project,bpm,master,cloudUserId])
   const timelineClick=(e:MouseEvent<HTMLDivElement>)=>{if(dragging.current)return;const rect=e.currentTarget.getBoundingClientRect();seek(((e.clientX-rect.left)/rect.width)*(40/zoom))}
   const updateTrack=(id:string,patch:Partial<Track>)=>setTracks(ts=>ts.map(t=>t.id===id?{...t,...patch}:t))
   const addStarterSample=async(kind:'kick'|'snare'|'hat'|'bass')=>{
