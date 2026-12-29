@@ -59,6 +59,31 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
     if (assetError) throw assetError
   }
 
+  // Remove storage objects and metadata for tracks deleted from the local project.
+  const { data: existingAssets, error: existingAssetsError } = await client
+    .from('project_assets')
+    .select('storage_path')
+    .eq('project_id', project.id)
+    .eq('user_id', userId)
+  if (existingAssetsError) throw existingAssetsError
+
+  const currentPaths = new Set(tracks.map(track => track.storagePath))
+  const stalePaths = (existingAssets || [])
+    .map(asset => asset.storage_path as string)
+    .filter(path => !currentPaths.has(path))
+
+  if (stalePaths.length) {
+    const { error: removeError } = await client.storage.from('project-audio').remove(stalePaths)
+    if (removeError) throw removeError
+    const { error: deleteAssetsError } = await client
+      .from('project_assets')
+      .delete()
+      .eq('project_id', project.id)
+      .eq('user_id', userId)
+      .in('storage_path', stalePaths)
+    if (deleteAssetsError) throw deleteAssetsError
+  }
+
   const { error: finalProjectError } = await client.from('projects').update({
     timeline_state: { tracks, meter: project.meter },
     updated_at: new Date().toISOString(),
