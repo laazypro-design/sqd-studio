@@ -3,7 +3,8 @@ function writeString(view: DataView, offset: number, value: string) {
   for (let i=0;i<value.length;i++) view.setUint8(offset+i, value.charCodeAt(i))
 }
 export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob> {
-  const active = tracks.filter(t => !t.muted && t.blob.size);
+  const hasSolo = tracks.some(t => t.solo);
+  const active = tracks.filter(t => !t.muted && (!hasSolo || t.solo) && t.blob.size);
   if (!active.length) throw new Error('Aucune piste audio à exporter.');
   const decoded: {track:StoredTrack; buffer:AudioBuffer}[] = [];
   const ctx = new AudioContext();
