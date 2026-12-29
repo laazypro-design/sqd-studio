@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } fr
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
 import { deleteProject, listProjects, newProject, saveProject, type StoredProject, type StoredTrack } from './persistence'
 import { exportWav } from './audioEngine'
+import { supabase } from './lib/supabase'
 
 type Track = StoredTrack & { url: string }
 const palette = ['#9b7bff', '#ff9d59', '#5ed7c1', '#ed7cb5', '#78a8ff']
@@ -9,7 +10,7 @@ const bars = Array.from({ length: 180 }, (_, i) => 12 + ((i * 37 + i * i * 13) %
 const fmt = (v:number) => { const s=Math.max(0,Math.floor(v)); return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0') }
 const makeTrack = (blob:Blob,name:string,index:number,offset=0):Track => ({id:crypto.randomUUID(),name,blob,url:URL.createObjectURL(blob),duration:0,color:palette[index%palette.length],volume:100,muted:false,solo:false,offset})
 
-export default function App() {
+export function StudioApp() {
   const [project,setProject]=useState<StoredProject>(()=>newProject())
   const [projects,setProjects]=useState<StoredProject[]>([])
   const [tracks,setTracks]=useState<Track[]>([]),[waveforms,setWaveforms]=useState<Record<string,number[]>>({})
@@ -137,7 +138,7 @@ export default function App() {
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="#" aria-label="SQD Studio accueil"><span className="brand-mark"><AudioLines size={21}/></span><span>SQD<span className="brand-light">STUDIO</span></span></a><div className="top-divider"/>
       <div className="project-title">{renaming?<input autoFocus value={project.name} onChange={e=>setProject(p=>({...p,name:e.target.value}))} onBlur={()=>setRenaming(false)} onKeyDown={e=>e.key==='Enter'&&setRenaming(false)}/>:<button className="project-name" onClick={()=>setRenaming(true)}>{project.name}<span className="tiny-dot"/></button>}<span className="saved"><span/> {saving}</span></div>
-      <div className="top-actions"><button className="icon-btn" title="Aide" onClick={()=>setNotice('Astuce : clique sur la règle pour déplacer la tête de lecture.') }><CircleHelp size={17}/></button><button className="share-btn" onClick={()=>setShowProjects(true)}>Projets <span className="soon">LOCAL</span></button><button className="avatar">S</button></div>
+      <div className="top-actions"><button className="icon-btn" title="Aide" onClick={()=>setNotice('Astuce : clique sur la règle pour déplacer la tête de lecture.') }><CircleHelp size={17}/></button><button className="share-btn" onClick={()=>setShowProjects(true)}>Projets <span className="soon">LOCAL</span></button><button className="avatar" title="Déconnexion" onClick={()=>void supabase?.auth.signOut()}>S</button></div>
     </header>
     <aside className="sidebar"><div className="side-label">ESPACE DE TRAVAIL</div><button className="side-item selected"><Layers3 size={17}/> Studio</button><button className="side-item" onClick={()=>{void refreshProjects();setShowProjects(true)}}><Disc3 size={17}/> Mes projets</button><button className="side-item" onClick={()=>setNotice('Bibliothèque de samples : à développer.')}><Radio size={17}/> Bibliothèque</button><div className="side-separator"/><div className="side-label">OUTILS CRÉATIFS</div><button className="side-item" onClick={()=>setNotice('Les effets audio seront ajoutés dans une prochaine version.')}><SlidersHorizontal size={17}/> Effets audio</button><button className="side-item" onClick={()=>setNotice('Assistant IA : à développer.')}><Sparkles size={17}/> Assistant IA</button><div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-icon"><Zap size={16}/></div><strong>Le son de demain.</strong><p>Crée, enregistre et donne vie à tes idées.</p><span>V1 · EARLY ACCESS</span></div><button className="side-item muted-side" onClick={()=>setNotice('Paramètres à développer.')}><Settings2 size={17}/> Paramètres</button></div></aside>
     <main className="main-content"><div className="welcome-row"><div><div className="eyebrow"><span className="live-dot"/> TON ESPACE DE CRÉATION</div><h1>Make some <em>noise.</em></h1><p className="subtitle">Chaque idée mérite son propre studio.</p></div><div className="welcome-actions"><button className="outline-btn" onClick={()=>setShowYoutube(true)}>YouTube / Beat</button><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer audio</button></div></div>
