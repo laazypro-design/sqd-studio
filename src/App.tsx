@@ -1,25 +1,44 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
 import { deleteProject, listProjects, newProject, saveProject, type StoredProject, type StoredTrack } from './persistence'
+import { listCloudProjects, saveProjectToCloud } from './cloudPersistence'
 import { exportWav } from './audioEngine'
 import { supabase } from './lib/supabase'
+import { connectTrackEffects, updateTrackEffects, type TrackEffectNodes } from './liveEffects'
+import { createStarterSample } from './sampleLibrary'
 
 type Track = StoredTrack & { url: string }
 const palette = ['#9b7bff', '#ff9d59', '#5ed7c1', '#ed7cb5', '#78a8ff']
 const bars = Array.from({ length: 180 }, (_, i) => 12 + ((i * 37 + i * i * 13) % 70))
 const fmt = (v:number) => { const s=Math.max(0,Math.floor(v)); return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0') }
 const makeTrack = (blob:Blob,name:string,index:number,offset=0):Track => ({id:crypto.randomUUID(),name,blob,url:URL.createObjectURL(blob),duration:0,color:palette[index%palette.length],volume:100,muted:false,solo:false,offset})
+const getYouTubeVideoId = (value:string):string|null => {
+  try {
+    const url = new URL(value.trim())
+    const host = url.hostname.replace(/^www\./,'').toLowerCase()
+    let id = ''
+    if (host === 'youtu.be') id = url.pathname.split('/').filter(Boolean)[0] || ''
+    else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
+      if (url.pathname === '/watch') id = url.searchParams.get('v') || ''
+      else if (/^\/(embed|shorts|live)\//.test(url.pathname)) id = url.pathname.split('/')[2] || ''
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null
+  } catch { return null }
+}
 
 export function StudioApp() {
   const [project,setProject]=useState<StoredProject>(()=>newProject())
   const [projects,setProjects]=useState<StoredProject[]>([])
+  const [cloudUserId,setCloudUserId]=useState<string|null>(null)
   const [tracks,setTracks]=useState<Track[]>([]),[waveforms,setWaveforms]=useState<Record<string,number[]>>({})
   const [playing,setPlaying]=useState(false),[recording,setRecording]=useState(false)
   const [position,setPosition]=useState(0),[zoom,setZoom]=useState(1),[master,setMaster]=useState(82)
   const [tab,setTab]=useState('Pistes'),[notice,setNotice]=useState('Bienvenue dans ton studio.')
   const [saving,setSaving]=useState('Sauvegarde locale'),[renaming,setRenaming]=useState(false)
-  const [showProjects,setShowProjects]=useState(false),[showYoutube,setShowYoutube]=useState(false),[youtube,setYoutube]=useState('')
+  const [showProjects,setShowProjects]=useState(false),[showYoutube,setShowYoutube]=useState(false),[showLibrary,setShowLibrary]=useState(false),[youtube,setYoutube]=useState('')
   const [bpm,setBpm]=useState(120),[selected,setSelected]=useState<string|null>(null)
+  const [effectTone,setEffectTone]=useState(100),[effectEcho,setEffectEcho]=useState(0)
+  const audioContext=useRef<AudioContext|null>(null),effectNodes=useRef<Record<string,TrackEffectNodes>>({})
   const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null)
   const recorder=useRef<MediaRecorder|null>(null),chunks=useRef<Blob[]>([]),stream=useRef<MediaStream|null>(null)
   const timer=useRef<number|null>(null),saveTimer=useRef<number|null>(null),dragging=useRef(false)
@@ -27,6 +46,40 @@ export function StudioApp() {
   const soloExists=tracks.some(t=>t.solo)
   const activeTracks=useMemo(()=>tracks.filter(t=>!t.muted&&(!soloExists||t.solo)),[tracks,soloExists])
 
+  useEffect(()=>{
+    if(!tracks.length)return
+    const context=audioContext.current || new AudioContext()
+    audioContext.current=context
+    const currentIds = new Set(tracks.map(track=>track.id))
+    Object.entries(effectNodes.current).forEach(([id,nodes])=>{
+      if(!currentIds.has(id)){
+        nodes.source.disconnect()
+        nodes.filter.disconnect()
+        nodes.delay.disconnect()
+        nodes.wet.disconnect()
+        nodes.feedback.disconnect()
+        delete effectNodes.current[id]
+      }
+    })
+    tracks.forEach(track=>{
+      const element=audio.current[track.id]
+      if(element&&!effectNodes.current[track.id]){
+        try{effectNodes.current[track.id]=connectTrackEffects(element,context)}catch{/* browser may already own this media element source */}
+      }
+    })
+    Object.values(effectNodes.current).forEach(nodes=>updateTrackEffects(nodes,effectTone,effectEcho))
+  },[tracks,effectTone,effectEcho])
+  useEffect(()=>()=> {
+    Object.values(effectNodes.current).forEach(nodes=>{
+      nodes.source.disconnect()
+      nodes.filter.disconnect()
+      nodes.delay.disconnect()
+      nodes.wet.disconnect()
+      nodes.feedback.disconnect()
+    })
+    effectNodes.current={}
+    if(audioContext.current){void audioContext.current.close();audioContext.current=null}
+  },[])
   const waveformKey=tracks.map(t=>t.id+':'+t.blob.size).join('|')
   useEffect(()=>{
     let cancelled=false
@@ -41,28 +94,72 @@ export function StudioApp() {
     })).then(entries=>{if(!cancelled)setWaveforms(Object.fromEntries(entries))}).finally(()=>{void context.close()})
     return()=>{cancelled=true}
   },[waveformKey])
-  const refreshProjects=useCallback(async()=>{try{setProjects(await listProjects())}catch{setNotice('Stockage local indisponible dans ce navigateur.')}},[])
-  useEffect(()=>{void refreshProjects(); return ()=>{tracks.forEach(t=>URL.revokeObjectURL(t.url));stream.current?.getTracks().forEach(t=>t.stop())}},[])
+  const refreshProjects=useCallback(async()=>{
+    try {
+      const local = await listProjects()
+      if (supabase && cloudUserId) {
+        try {
+          const cloud = await listCloudProjects(supabase)
+          const merged = new Map(local.map(item => [item.id, item]))
+          cloud.forEach(item => merged.set(item.id, item))
+          const all = Array.from(merged.values()).sort((a,b) => b.updatedAt-a.updatedAt)
+          setProjects(all)
+          for (const item of cloud) await saveProject(item)
+        } catch { setProjects(local); setNotice('Cloud indisponible : tes projets locaux restent accessibles.') }
+      } else setProjects(local)
+    } catch { setNotice('Stockage local indisponible dans ce navigateur.') }
+  },[cloudUserId])
+  useEffect(()=>{
+    if (!supabase) { void refreshProjects(); return }
+    void supabase.auth.getSession().then(({data})=>setCloudUserId(data.session?.user.id||null))
+    const {data:{subscription}}=supabase.auth.onAuthStateChange((_event,session)=>setCloudUserId(session?.user.id||null))
+    void refreshProjects()
+    return ()=>{subscription.unsubscribe();tracks.forEach(t=>URL.revokeObjectURL(t.url));stream.current?.getTracks().forEach(t=>t.stop())}
+  },[])
+  useEffect(()=>{if(cloudUserId)void refreshProjects()},[cloudUserId,refreshProjects])
   useEffect(()=>{
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
     setSaving('Enregistrement…')
     saveTimer.current=window.setTimeout(async()=>{
-      try{await saveProject({...project, name:project.name.trim()||'Sans titre', bpm, tracks:tracks.map(({url,...t})=>t)});setSaving('Sauvegardé localement');void refreshProjects()}
-      catch{setSaving('Échec de sauvegarde');setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.')}
+      const snapshot={...project, name:project.name.trim()||'Sans titre', bpm, tracks:tracks.map(({url,...t})=>t)}
+      try {
+        await saveProject(snapshot)
+        setProjects(await listProjects())
+        if (supabase && cloudUserId) {
+          setSaving('Synchronisation cloud…')
+          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud') }
+          catch { setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé. Vérifie ta connexion ; ta copie locale est conservée.') }
+        } else setSaving('Sauvegardé localement')
+      } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
     },500)
     return()=>{if(saveTimer.current)window.clearTimeout(saveTimer.current)}
-  },[project,tracks,bpm,refreshProjects])
+  },[project,tracks,bpm,cloudUserId])
 
   useEffect(()=>{
     if(!playing)return
-    timer.current=window.setInterval(()=>{
-      setPosition(p=>{
-        const next=p+0.05
-        if(next>=duration){setPlaying(false);Object.values(audio.current).forEach(a=>a?.pause());return duration}
-        return next
-      })
-    },50)
-    return()=>{if(timer.current)window.clearInterval(timer.current)}
+    let previousTime=performance.now()
+    let accumulated=0
+    const tick=(now:number)=>{
+      const elapsed=Math.max(0,(now-previousTime)/1000)
+      previousTime=now
+      accumulated+=elapsed
+      if(accumulated>=1/30){
+        const advance=accumulated
+        accumulated=0
+        setPosition(p=>{
+          const next=p+advance
+          if(next>=duration){
+            setPlaying(false)
+            Object.values(audio.current).forEach(a=>a?.pause())
+            return duration
+          }
+          return next
+        })
+      }
+      timer.current=window.requestAnimationFrame(tick)
+    }
+    timer.current=window.requestAnimationFrame(tick)
+    return()=>{if(timer.current!==null)window.cancelAnimationFrame(timer.current)}
   },[playing,duration])
   useEffect(()=>{
     tracks.forEach(t=>{
@@ -84,6 +181,7 @@ export function StudioApp() {
     setTracks(t=>[...t,...additions]);setNotice(accepted.length+' fichier(s) ajouté(s) à '+fmt(position)+'.')
   }
   const togglePlay=async()=>{
+    if(audioContext.current?.state==='suspended')await audioContext.current.resume()
     if(playing){Object.values(audio.current).forEach(a=>a?.pause());setPlaying(false);return}
     if(!activeTracks.length){setNotice('Importe une piste audio pour commencer.');return}
     if(position>=duration)seek(0)
@@ -116,7 +214,7 @@ export function StudioApp() {
   const createProject=()=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));const p=newProject('Nouveau projet');setProject(p);setTracks([]);setBpm(120);setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Nouveau projet créé.')}
   const duplicateProject=async(p:StoredProject)=>{const copy={...p,id:crypto.randomUUID(),name:p.name+' — copie',updatedAt:Date.now()};await saveProject(copy);await refreshProjects();setNotice('Projet dupliqué.')}
   const removeProject=async(p:StoredProject)=>{if(!window.confirm('Supprimer définitivement « '+p.name+' » et ses fichiers audio ?'))return;await deleteProject(p.id);await refreshProjects();if(project.id===p.id)createProject();setNotice('Projet supprimé.')}
-  const exportMix=async()=>{try{setNotice('Rendu du mixage WAV…');const blob=await exportWav(tracks,master/100);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(project.name||'SQD-STUDIO')+'.wav';a.click();URL.revokeObjectURL(url);setNotice('Mixage WAV exporté.')}catch(e){setNotice(e instanceof Error?e.message:'Échec de l’export WAV.')}}
+  const exportMix=async()=>{try{setNotice('Rendu du mixage WAV…');const blob=await exportWav(tracks,master/100,effectTone,effectEcho);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(project.name||'SQD-STUDIO')+'.wav';a.click();URL.revokeObjectURL(url);setNotice('Mixage WAV exporté.')}catch(e){setNotice(e instanceof Error?e.message:'Échec de l’export WAV.')}}
 
   useEffect(()=>{
     const onKeyDown=(event:KeyboardEvent)=>{
@@ -126,13 +224,46 @@ export function StudioApp() {
       else if(event.key.toLowerCase()==='r'&&!event.ctrlKey&&!event.metaKey){event.preventDefault();if(recording)stopRec();else void startRec()}
       else if((event.key==='Delete'||event.key==='Backspace')&&selected){event.preventDefault();remove(selected)}
       else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='d'&&selected){event.preventDefault();duplicateTrack(selected)}
-      else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){event.preventDefault();void saveProject({...project,bpm,tracks:tracks.map(({url,...t})=>t)}).then(()=>{setSaving('Sauvegardé localement');void refreshProjects()}).catch(()=>{setSaving('Échec de sauvegarde');setNotice('Échec de sauvegarde.')})}
+      else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){
+        event.preventDefault()
+        if(saveTimer.current!==null){window.clearTimeout(saveTimer.current);saveTimer.current=null}
+        const snapshot={...project,name:project.name.trim()||'Sans titre',bpm,tracks:tracks.map(({url,...t})=>t)}
+        void (async()=>{
+          try{
+            await saveProject(snapshot)
+            setProjects(await listProjects())
+            if(supabase&&cloudUserId){
+              setSaving('Synchronisation cloud…')
+              try{
+                await saveProjectToCloud(supabase,snapshot,cloudUserId)
+                setSaving('Sauvegardé dans le cloud')
+              }catch{
+                setSaving('Sauvegardé localement')
+                setNotice('Cloud non synchronisé. Vérifie ta connexion ; ta copie locale est conservée.')
+              }
+            }else setSaving('Sauvegardé localement')
+          }catch{
+            setSaving('Échec de sauvegarde')
+            setNotice('Échec de sauvegarde : vérifie ton stockage local.')
+          }
+        })()
+      }
     }
     window.addEventListener('keydown',onKeyDown)
     return()=>window.removeEventListener('keydown',onKeyDown)
-  },[playing,recording,selected,tracks,project,bpm,master])
+  },[playing,recording,selected,tracks,project,bpm,master,cloudUserId])
   const timelineClick=(e:MouseEvent<HTMLDivElement>)=>{if(dragging.current)return;const rect=e.currentTarget.getBoundingClientRect();seek(((e.clientX-rect.left)/rect.width)*(40/zoom))}
   const updateTrack=(id:string,patch:Partial<Track>)=>setTracks(ts=>ts.map(t=>t.id===id?{...t,...patch}:t))
+  const addStarterSample=async(kind:'kick'|'snare'|'hat'|'bass')=>{
+    try{
+      const blob=await createStarterSample(kind)
+      const names={kick:'Kick synthétique',snare:'Snare synthétique',hat:'Hi-hat synthétique',bass:'Basse synthétique'}
+      const track=makeTrack(blob,names[kind],tracks.length,position)
+      setTracks(current=>[...current,track])
+      setShowLibrary(false)
+      setNotice(names[kind]+' ajouté à la timeline.')
+    }catch{setNotice('Impossible de générer ce sample dans ce navigateur.')}
+  }
   const addBeatViaFile=()=>{setShowYoutube(false);fileInput.current?.click();setNotice('Télécharge ou récupère légalement le beat auprès de son créateur, puis importe le fichier audio ici. SQD STUDIO ne télécharge pas les vidéos YouTube.')}
 
   return <div className="app-shell">
@@ -140,18 +271,19 @@ export function StudioApp() {
       <div className="project-title">{renaming?<input autoFocus value={project.name} onChange={e=>setProject(p=>({...p,name:e.target.value}))} onBlur={()=>setRenaming(false)} onKeyDown={e=>e.key==='Enter'&&setRenaming(false)}/>:<button className="project-name" onClick={()=>setRenaming(true)}>{project.name}<span className="tiny-dot"/></button>}<span className="saved"><span/> {saving}</span></div>
       <div className="top-actions"><button className="icon-btn" title="Aide" onClick={()=>setNotice('Astuce : clique sur la règle pour déplacer la tête de lecture.') }><CircleHelp size={17}/></button><button className="share-btn" onClick={()=>setShowProjects(true)}>Projets <span className="soon">LOCAL</span></button><button className="avatar" title="Déconnexion" onClick={()=>void supabase?.auth.signOut()}>S</button></div>
     </header>
-    <aside className="sidebar"><div className="side-label">ESPACE DE TRAVAIL</div><button className="side-item selected"><Layers3 size={17}/> Studio</button><button className="side-item" onClick={()=>{void refreshProjects();setShowProjects(true)}}><Disc3 size={17}/> Mes projets</button><button className="side-item" onClick={()=>setNotice('Bibliothèque de samples : à développer.')}><Radio size={17}/> Bibliothèque</button><div className="side-separator"/><div className="side-label">OUTILS CRÉATIFS</div><button className="side-item" onClick={()=>setNotice('Les effets audio seront ajoutés dans une prochaine version.')}><SlidersHorizontal size={17}/> Effets audio</button><button className="side-item" onClick={()=>setNotice('Assistant IA : à développer.')}><Sparkles size={17}/> Assistant IA</button><div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-icon"><Zap size={16}/></div><strong>Le son de demain.</strong><p>Crée, enregistre et donne vie à tes idées.</p><span>V1 · EARLY ACCESS</span></div><button className="side-item muted-side" onClick={()=>setNotice('Paramètres à développer.')}><Settings2 size={17}/> Paramètres</button></div></aside>
+    <aside className="sidebar"><div className="side-label">ESPACE DE TRAVAIL</div><button className="side-item selected"><Layers3 size={17}/> Studio</button><button className="side-item" onClick={()=>{void refreshProjects();setShowProjects(true)}}><Disc3 size={17}/> Mes projets</button><button className="side-item" onClick={()=>setShowLibrary(true)}><Radio size={17}/> Bibliothèque</button><div className="side-separator"/><div className="side-label">OUTILS CRÉATIFS</div><button className="side-item" onClick={()=>setTab('Effets')}><SlidersHorizontal size={17}/> Effets audio</button><button className="side-item" onClick={()=>setNotice('Assistant IA : prépare une piste et indique le style recherché. La connexion à un service IA sera ajoutée ensuite.')}><Sparkles size={17}/> Assistant IA</button><div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-icon"><Zap size={16}/></div><strong>Le son de demain.</strong><p>Crée, enregistre et donne vie à tes idées.</p><span>V1 · EARLY ACCESS</span></div><button className="side-item muted-side" onClick={()=>setNotice('Paramètres à développer.')}><Settings2 size={17}/> Paramètres</button></div></aside>
     <main className="main-content"><div className="welcome-row"><div><div className="eyebrow"><span className="live-dot"/> TON ESPACE DE CRÉATION</div><h1>Make some <em>noise.</em></h1><p className="subtitle">Chaque idée mérite son propre studio.</p></div><div className="welcome-actions"><button className="outline-btn" onClick={()=>setShowYoutube(true)}>YouTube / Beat</button><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer audio</button></div></div>
-      <section className="studio-panel"><div className="panel-head"><div className="panel-tabs">{['Pistes','Mixeur'].map(t=><button key={t} className={tab===t?'panel-tab active':'panel-tab'} onClick={()=>setTab(t)}>{t}</button>)}</div><div className="panel-tools"><span className="project-meta"><span className="tiny-dot"/> <input aria-label="BPM" type="number" min="40" max="240" value={bpm} onChange={e=>setBpm(Math.max(40,Math.min(240,Number(e.target.value)||120)))} style={{width:34,background:'transparent',border:0,color:'inherit',font:'inherit'}}/> BPM <i/> 4/4</span><button className="icon-btn" title="Zoom arrière" onClick={()=>setZoom(z=>Math.max(.5,z/1.25))}><ZoomOut size={16}/></button><button className="icon-btn" title="Zoom avant" onClick={()=>setZoom(z=>Math.min(4,z*1.25))}><ZoomIn size={16}/></button><button className="icon-btn" title="Plus" onClick={()=>setShowProjects(true)}><MoreHorizontal size={19}/></button></div></div>
+      <section className="studio-panel"><div className="panel-head"><div className="panel-tabs">{['Pistes','Mixeur','Effets'].map(t=><button key={t} className={tab===t?'panel-tab active':'panel-tab'} onClick={()=>setTab(t)}>{t}</button>)}</div><div className="panel-tools"><span className="project-meta"><span className="tiny-dot"/> <input aria-label="BPM" type="number" min="40" max="240" value={bpm} onChange={e=>setBpm(Math.max(40,Math.min(240,Number(e.target.value)||120)))} style={{width:34,background:'transparent',border:0,color:'inherit',font:'inherit'}}/> BPM <i/> 4/4</span><button className="icon-btn" title="Zoom arrière" onClick={()=>setZoom(z=>Math.max(.5,z/1.25))}><ZoomOut size={16}/></button><button className="icon-btn" title="Zoom avant" onClick={()=>setZoom(z=>Math.min(4,z*1.25))}><ZoomIn size={16}/></button><button className="icon-btn" title="Plus" onClick={()=>setShowProjects(true)}><MoreHorizontal size={19}/></button></div></div>
       <div className="timeline"><div className="track-gutter"><span>PISTES</span><button title="Ajouter une piste" onClick={()=>fileInput.current?.click()}><Plus size={15}/></button></div><div className="ruler" onClick={timelineClick} style={{cursor:'crosshair'}}><div className="ruler-labels">{Array.from({length:8},(_,i)=><span key={i}>{fmt(i*5/zoom)}</span>)}</div><div className="playhead" onPointerDown={e=>{e.stopPropagation();dragging.current=true;e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(dragging.current){const r=e.currentTarget.parentElement!.getBoundingClientRect();seek(((e.clientX-r.left)/r.width)*(40/zoom))}}} onPointerUp={()=>{dragging.current=false}} style={{left:(position/(40/zoom)*100)+'%',bottom:-650}}/></div></div>
-      {tab==='Pistes'?tracks.length===0?<div className="empty-workspace"><div className="empty-visual"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="empty-disc"><AudioLines size={34}/></div></div><h2>Ton prochain hit commence ici.</h2><p>Importe un son ou branche ton micro. Le reste, c’est toi qui le crées.</p><div className="empty-actions"><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer un audio</button><button className="record-btn" onClick={()=>void startRec()}><Mic size={16}/> Enregistrer au micro</button></div><span className="format-hint">WAV · MP3 · M4A · OGG · WEBM</span></div>:<div className="track-list">{tracks.map((t,i)=><div className="track-row" key={t.id} style={{outline:selected===t.id?'1px solid #8063c9':undefined}} onClick={()=>setSelected(t.id)}><div className="track-info"><div className="track-color" style={{background:t.color}}/><div className="track-text"><strong>{t.name}</strong><span>AUDIO · {fmt(t.duration)}</span></div><button className="mini-icon" title="Renommer la piste" onClick={e=>{e.stopPropagation();renameTrack(t.id)}}>Aa</button><button className="mini-icon" title="Dupliquer le clip" onClick={e=>{e.stopPropagation();duplicateTrack(t.id)}}><Copy size={13}/></button><button className="mini-icon" title="Muet" onClick={e=>{e.stopPropagation();updateTrack(t.id,{muted:!t.muted})}}>{t.muted?<VolumeX size={14}/>:<Volume2 size={14}/>}</button><button className="mini-icon" title="Solo" onClick={e=>{e.stopPropagation();updateTrack(t.id,{solo:!t.solo})}}>S</button><button className="mini-icon remove" title="Supprimer" onClick={e=>{e.stopPropagation();remove(t.id)}}><X size={14}/></button></div><div className="wave-area" style={{minWidth:0,overflow:'hidden'}}><div className="waveform" draggable onDragEnd={e=>{const r=e.currentTarget.parentElement!.getBoundingClientRect();updateTrack(t.id,{offset:Math.max(0,((e.clientX-r.left)/r.width)*(40/zoom))})}} style={{opacity:t.muted ? .25 : 1,marginLeft:(t.offset/(40/zoom)*100)+'%',width:Math.max(12,t.duration/(40/zoom)*100)+'%',minWidth:12}}>{(waveforms[t.id]||bars).map((h,j)=><span key={j} style={{height:h+'%',background:t.color}}/>)}</div><div className="clip-label">{t.name} · {fmt(t.offset)}</div><button className="mini-icon" title="Décaler -1 seconde" onClick={()=>updateTrack(t.id,{offset:Math.max(0,t.offset-1)})} style={{position:'absolute',right:35,top:8}}>−</button><button className="mini-icon" title="Décaler +1 seconde" onClick={()=>updateTrack(t.id,{offset:t.offset+1})} style={{position:'absolute',right:8,top:8}}>+</button></div><audio ref={el=>{audio.current[t.id]=el}} src={t.url} onLoadedMetadata={e=>updateTrack(t.id,{duration:e.currentTarget.duration})}/></div>)}<button className="add-track-row" onClick={()=>fileInput.current?.click()}><Plus size={15}/> Ajouter une piste audio</button></div>:<div className="mixer-view"><div className="mixer-channel"><span>MASTER</span><div className="meter">{Array.from({length:8},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={master} onChange={e=>setMaster(Number(e.target.value))}/><b>{master}%</b></div>{tracks.map(t=><div className="mixer-channel" key={t.id}><span>{t.name.toUpperCase()}</span><div className="meter">{Array.from({length:6},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={t.volume} onChange={e=>updateTrack(t.id,{volume:Number(e.target.value)})}/><b>{t.volume}%</b></div>)}</div>}
+      {tab==='Effets'?<div className="mixer-view"><div className="mixer-channel"><span>FILTRE / TONALITÉ</span><input aria-label="Tonalité" type="range" min="0" max="100" value={effectTone} onChange={e=>setEffectTone(Number(e.target.value))}/><b>{effectTone<35?'Sombre':effectTone>75?'Brillant':'Équilibré'}</b></div><div className="mixer-channel"><span>ÉCHO / DELAY</span><input aria-label="Niveau d’écho" type="range" min="0" max="100" value={effectEcho} onChange={e=>setEffectEcho(Number(e.target.value))}/><b>{effectEcho}%</b></div><p className="modal-note">Le filtre et l’écho sont appliqués à la lecture et au rendu WAV.</p></div>:tab==='Pistes'?tracks.length===0?<div className="empty-workspace"><div className="empty-visual"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="empty-disc"><AudioLines size={34}/></div></div><h2>Ton prochain hit commence ici.</h2><p>Importe un son ou branche ton micro. Le reste, c’est toi qui le crées.</p><div className="empty-actions"><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer un audio</button><button className="record-btn" onClick={()=>void startRec()}><Mic size={16}/> Enregistrer au micro</button></div><span className="format-hint">WAV · MP3 · M4A · OGG · WEBM</span></div>:<div className="track-list">{tracks.map((t,i)=><div className="track-row" key={t.id} style={{outline:selected===t.id?'1px solid #8063c9':undefined}} onClick={()=>setSelected(t.id)}><div className="track-info"><div className="track-color" style={{background:t.color}}/><div className="track-text"><strong>{t.name}</strong><span>AUDIO · {fmt(t.duration)}</span></div><button className="mini-icon" title="Renommer la piste" onClick={e=>{e.stopPropagation();renameTrack(t.id)}}>Aa</button><button className="mini-icon" title="Dupliquer le clip" onClick={e=>{e.stopPropagation();duplicateTrack(t.id)}}><Copy size={13}/></button><button className="mini-icon" title="Muet" onClick={e=>{e.stopPropagation();updateTrack(t.id,{muted:!t.muted})}}>{t.muted?<VolumeX size={14}/>:<Volume2 size={14}/>}</button><button className="mini-icon" title="Solo" onClick={e=>{e.stopPropagation();updateTrack(t.id,{solo:!t.solo})}}>S</button><button className="mini-icon remove" title="Supprimer" onClick={e=>{e.stopPropagation();remove(t.id)}}><X size={14}/></button></div><div className="wave-area" style={{minWidth:0,overflow:'hidden'}}><div className="waveform" draggable onDragEnd={e=>{const r=e.currentTarget.parentElement!.getBoundingClientRect();updateTrack(t.id,{offset:Math.max(0,((e.clientX-r.left)/r.width)*(40/zoom))})}} style={{opacity:t.muted ? .25 : 1,marginLeft:(t.offset/(40/zoom)*100)+'%',width:Math.max(12,t.duration/(40/zoom)*100)+'%',minWidth:12}}>{(waveforms[t.id]||bars).map((h,j)=><span key={j} style={{height:h+'%',background:t.color}}/>)}</div><div className="clip-label">{t.name} · {fmt(t.offset)}</div><button className="mini-icon" title="Décaler -1 seconde" onClick={()=>updateTrack(t.id,{offset:Math.max(0,t.offset-1)})} style={{position:'absolute',right:35,top:8}}>−</button><button className="mini-icon" title="Décaler +1 seconde" onClick={()=>updateTrack(t.id,{offset:t.offset+1})} style={{position:'absolute',right:8,top:8}}>+</button></div><audio ref={el=>{audio.current[t.id]=el}} src={t.url} onLoadedMetadata={e=>updateTrack(t.id,{duration:e.currentTarget.duration})}/></div>)}<button className="add-track-row" onClick={()=>fileInput.current?.click()}><Plus size={15}/> Ajouter une piste audio</button></div>:<div className="mixer-view"><div className="mixer-channel"><span>MASTER</span><div className="meter">{Array.from({length:8},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={master} onChange={e=>setMaster(Number(e.target.value))}/><b>{master}%</b></div>{tracks.map(t=><div className="mixer-channel" key={t.id}><span>{t.name.toUpperCase()}</span><div className="meter">{Array.from({length:6},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={t.volume} onChange={e=>updateTrack(t.id,{volume:Number(e.target.value)})}/><b>{t.volume}%</b></div>)}</div>}
       <div className="transport"><div className="transport-left"><button className="transport-icon" title="Retour au début" onClick={()=>seek(0)}>↤</button><button className="play-button" onClick={()=>void togglePlay()} title={playing?'Pause':'Lecture'}>{playing?<Pause size={19} fill="currentColor"/>:<Play size={19} fill="currentColor"/>}</button><button className={recording?'record-control recording':'record-control'} title={recording?'Arrêter':'Enregistrer'} onClick={recording?stopRec:()=>void startRec()}>{recording?<Square size={13} fill="currentColor"/>:<span/>}</button><div className="time-display">{fmt(position)} <span>/</span> {fmt(duration)}</div></div><div className="transport-center"><span className="transport-label">TEMPO</span><strong>{bpm}</strong><span className="transport-label">BPM</span><span className="transport-divider"/><span className="transport-label">MESURE</span><strong>4/4</strong></div><div className="transport-right"><Headphones size={16}/><input aria-label="Volume général" type="range" min="0" max="100" value={master} onChange={e=>setMaster(Number(e.target.value))}/><button className="export-btn" onClick={()=>void exportMix()}><Download size={15}/> Exporter WAV</button></div></div></section>
-      <div className="bottom-grid"><div className="tip-card"><div className="tip-icon"><Sparkles size={17}/></div><div><strong>Un conseil pour commencer</strong><p>Raccourcis : Espace lecture/pause · R enregistrer · Ctrl+D dupliquer · Suppr supprimer · Ctrl+S sauvegarder.</p></div><span className="tip-number">V1.1</span></div><div className="status-card"><span className="status-pulse"/><div><strong>{saving}</strong><p>Projets et fichiers stockés dans ce navigateur.</p></div><span className="version-pill">V1.1</span></div></div>
+      <div className="bottom-grid"><div className="tip-card"><div className="tip-icon"><Sparkles size={17}/></div><div><strong>Un conseil pour commencer</strong><p>Raccourcis : Espace lecture/pause · R enregistrer · Ctrl+D dupliquer · Suppr supprimer · Ctrl+S sauvegarder.</p></div><span className="tip-number">V1.1</span></div><div className="status-card"><span className="status-pulse"/><div><strong>{saving}</strong><p>{cloudUserId ? 'Copie locale et synchronisation cloud activée.' : 'Projets et fichiers stockés dans ce navigateur.'}</p></div><span className="version-pill">V1.1</span></div></div>
       <footer><span>© 2026 SQD STUDIO</span><span>FAIT POUR LES CRÉATEURS, PAR LES CRÉATEURS.</span><button onClick={()=>setNotice('SQD STUDIO — version locale améliorée.')}><CircleHelp size={13}/> Besoin d’aide ?</button></footer>
     </main>
     <input ref={fileInput} className="hidden-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac,.aac" multiple onChange={e=>{if(e.target.files)importFiles(e.target.files);e.currentTarget.value=''}}/>
-    {showProjects&&<div className="modal-backdrop" onClick={()=>setShowProjects(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Mes projets</h2><button className="icon-btn" onClick={()=>setShowProjects(false)}><X/></button></div><button className="primary-btn" onClick={createProject}><Plus size={16}/> Nouveau projet</button><div className="project-list">{projects.map(p=><div className="project-entry" key={p.id}><button className="project-open" onClick={()=>void loadProject(p)}><FolderOpen size={17}/><span><b>{p.name}</b><small>{p.tracks.length} piste(s) · modifié le {new Date(p.updatedAt).toLocaleString('fr-FR')}</small></span></button><button className="mini-icon" title="Dupliquer" onClick={()=>void duplicateProject(p)}><Copy size={15}/></button><button className="mini-icon remove" title="Supprimer" onClick={()=>void removeProject(p)}><Trash2 size={15}/></button></div>)}</div><p className="modal-note">Stockage local à ce navigateur et à cet appareil. Ce n’est pas encore un compte cloud.</p></div></div>}
-    {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Importer un beat</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div><label className="modal-label">Lien YouTube (référence uniquement)</label><input className="modal-input" value={youtube} onChange={e=>setYoutube(e.target.value)} placeholder="https://youtube.com/watch?v=…"/><p className="modal-note">SQD STUDIO ne télécharge pas l’audio depuis YouTube. Respecte les droits du créateur et les conditions de la plateforme : demande un fichier au producteur ou utilise une source autorisée, puis importe le MP3/WAV.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Annuler</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Choisir un fichier autorisé</button></div></div></div>}
+    {showProjects&&<div className="modal-backdrop" onClick={()=>setShowProjects(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Mes projets</h2><button className="icon-btn" onClick={()=>setShowProjects(false)}><X/></button></div><button className="primary-btn" onClick={createProject}><Plus size={16}/> Nouveau projet</button><div className="project-list">{projects.map(p=><div className="project-entry" key={p.id}><button className="project-open" onClick={()=>void loadProject(p)}><FolderOpen size={17}/><span><b>{p.name}</b><small>{p.tracks.length} piste(s) · modifié le {new Date(p.updatedAt).toLocaleString('fr-FR')}</small></span></button><button className="mini-icon" title="Dupliquer" onClick={()=>void duplicateProject(p)}><Copy size={15}/></button><button className="mini-icon remove" title="Supprimer" onClick={()=>void removeProject(p)}><Trash2 size={15}/></button></div>)}</div><p className="modal-note">{cloudUserId?'Ton compte est connecté. La synchronisation cloud est activée ; son état est indiqué en haut.':'Connecte-toi pour synchroniser tes projets et fichiers audio dans ton espace cloud.'}</p></div></div>}
+    {showLibrary&&<div className="modal-backdrop" onClick={()=>setShowLibrary(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Bibliothèque de sons</h2><button className="icon-btn" onClick={()=>setShowLibrary(false)}><X/></button></div><p className="modal-note">Sons synthétiques générés directement dans ton navigateur, libres de droits car créés à la demande.</p><div className="project-list"><button className="primary-btn" onClick={()=>void addStarterSample('kick')}>＋ Kick</button><button className="primary-btn" onClick={()=>void addStarterSample('snare')}>＋ Snare</button><button className="primary-btn" onClick={()=>void addStarterSample('hat')}>＋ Hi-hat</button><button className="primary-btn" onClick={()=>void addStarterSample('bass')}>＋ Basse</button></div></div></div>}
+    {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Ajouter une référence YouTube</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div><label className="modal-label">Colle un lien YouTube</label><input className="modal-input" value={youtube} onChange={e=>setYoutube(e.target.value)} placeholder="https://youtube.com/watch?v=…"/>{youtube.trim()&&!getYouTubeVideoId(youtube)&&<p className="auth-error">Lien YouTube non reconnu. Utilise un lien youtube.com/watch, youtu.be, /shorts ou /live.</p>}{getYouTubeVideoId(youtube)&&<div style={{position:'relative',width:'100%',paddingTop:'56.25%',marginTop:14,background:'#08080c',borderRadius:8,overflow:'hidden'}}><iframe title="Lecteur YouTube" src={'https://www.youtube-nocookie.com/embed/'+getYouTubeVideoId(youtube)} style={{position:'absolute',inset:0,width:'100%',height:'100%',border:0}} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/></div>}<p className="modal-note">Le lecteur YouTube officiel te permet d'écouter la référence dans SQD STUDIO. YouTube ne fournit pas le fichier audio à mixer dans les pistes : pour éditer et mixer le son, importe un fichier audio que tu as le droit d'utiliser.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Fermer</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Choisir un fichier audio</button></div></div></div>}
     <div className="toast" role="status"><span className="toast-mark"><AudioLines size={14}/></span>{notice}</div>
   </div>
 }
