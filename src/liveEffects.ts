@@ -15,7 +15,7 @@ export function connectTrackEffects(element: HTMLAudioElement, context: AudioCon
   const wet = context.createGain()
   wet.gain.value = 0
   const feedback = context.createGain()
-  feedback.gain.value = 0.32
+  feedback.gain.value = 0
   source.connect(filter)
   filter.connect(context.destination)
   filter.connect(delay)
@@ -26,6 +26,9 @@ export function connectTrackEffects(element: HTMLAudioElement, context: AudioCon
   return { source, filter, delay, wet, feedback }
 }
 export function updateTrackEffects(nodes: TrackEffectNodes, tone: number, echo: number) {
-  nodes.filter.frequency.setTargetAtTime(300 + tone * 197, nodes.filter.context.currentTime, 0.03)
-  nodes.wet.gain.setTargetAtTime(Math.max(0, Math.min(0.65, echo / 100 * 0.65)), nodes.wet.context.currentTime, 0.03)
+  const now = nodes.filter.context.currentTime
+  const amount = Math.max(0, Math.min(100, echo)) / 100
+  nodes.filter.frequency.setTargetAtTime(300 + Math.max(0, Math.min(100, tone)) * 197, now, 0.03)
+  nodes.wet.gain.setTargetAtTime(amount * 0.65, now, 0.03)
+  nodes.feedback.gain.setTargetAtTime(amount * 0.48, now, 0.03)
 }
