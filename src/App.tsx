@@ -17,7 +17,7 @@ const getYouTubeVideoId = (value:string):string|null => {
     if (host === 'youtu.be') id = url.pathname.split('/').filter(Boolean)[0] || ''
     else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
       if (url.pathname === '/watch') id = url.searchParams.get('v') || ''
-      else if (/^\\/(embed|shorts|live)\\//.test(url.pathname)) id = url.pathname.split('/')[2] || ''
+      else if (/^\/(embed|shorts|live)\//.test(url.pathname)) id = url.pathname.split('/')[2] || ''
     }
     return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null
   } catch { return null }
