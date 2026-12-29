@@ -38,7 +38,7 @@ export default function App() {
         return [track.id,peaks] as const
       }catch{return [track.id,bars] as const}
     })).then(entries=>{if(!cancelled)setWaveforms(Object.fromEntries(entries))}).finally(()=>{void context.close()})
-    return()=>{cancelled=true;void context.close()}
+    return()=>{cancelled=true}
   },[waveformKey])
   const refreshProjects=useCallback(async()=>{try{setProjects(await listProjects())}catch{setNotice('Stockage local indisponible dans ce navigateur.')}},[])
   useEffect(()=>{void refreshProjects(); return ()=>{tracks.forEach(t=>URL.revokeObjectURL(t.url));stream.current?.getTracks().forEach(t=>t.stop())}},[])
