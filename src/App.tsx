@@ -9,6 +9,19 @@ const palette = ['#9b7bff', '#ff9d59', '#5ed7c1', '#ed7cb5', '#78a8ff']
 const bars = Array.from({ length: 180 }, (_, i) => 12 + ((i * 37 + i * i * 13) % 70))
 const fmt = (v:number) => { const s=Math.max(0,Math.floor(v)); return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0') }
 const makeTrack = (blob:Blob,name:string,index:number,offset=0):Track => ({id:crypto.randomUUID(),name,blob,url:URL.createObjectURL(blob),duration:0,color:palette[index%palette.length],volume:100,muted:false,solo:false,offset})
+const getYouTubeVideoId = (value:string):string|null => {
+  try {
+    const url = new URL(value.trim())
+    const host = url.hostname.replace(/^www\\./,'').toLowerCase()
+    let id = ''
+    if (host === 'youtu.be') id = url.pathname.split('/').filter(Boolean)[0] || ''
+    else if (host === 'youtube.com' || host === 'm.youtube.com' || host === 'music.youtube.com') {
+      if (url.pathname === '/watch') id = url.searchParams.get('v') || ''
+      else if (/^\\/(embed|shorts|live)\\//.test(url.pathname)) id = url.pathname.split('/')[2] || ''
+    }
+    return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null
+  } catch { return null }
+}
 
 export function StudioApp() {
   const [project,setProject]=useState<StoredProject>(()=>newProject())
@@ -151,7 +164,7 @@ export function StudioApp() {
     </main>
     <input ref={fileInput} className="hidden-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac,.aac" multiple onChange={e=>{if(e.target.files)importFiles(e.target.files);e.currentTarget.value=''}}/>
     {showProjects&&<div className="modal-backdrop" onClick={()=>setShowProjects(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Mes projets</h2><button className="icon-btn" onClick={()=>setShowProjects(false)}><X/></button></div><button className="primary-btn" onClick={createProject}><Plus size={16}/> Nouveau projet</button><div className="project-list">{projects.map(p=><div className="project-entry" key={p.id}><button className="project-open" onClick={()=>void loadProject(p)}><FolderOpen size={17}/><span><b>{p.name}</b><small>{p.tracks.length} piste(s) · modifié le {new Date(p.updatedAt).toLocaleString('fr-FR')}</small></span></button><button className="mini-icon" title="Dupliquer" onClick={()=>void duplicateProject(p)}><Copy size={15}/></button><button className="mini-icon remove" title="Supprimer" onClick={()=>void removeProject(p)}><Trash2 size={15}/></button></div>)}</div><p className="modal-note">Stockage local à ce navigateur et à cet appareil. Ce n’est pas encore un compte cloud.</p></div></div>}
-    {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Importer un beat</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div><label className="modal-label">Lien YouTube (référence uniquement)</label><input className="modal-input" value={youtube} onChange={e=>setYoutube(e.target.value)} placeholder="https://youtube.com/watch?v=…"/><p className="modal-note">SQD STUDIO ne télécharge pas l’audio depuis YouTube. Respecte les droits du créateur et les conditions de la plateforme : demande un fichier au producteur ou utilise une source autorisée, puis importe le MP3/WAV.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Annuler</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Choisir un fichier autorisé</button></div></div></div>}
+    {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Ajouter une référence YouTube</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div><label className="modal-label">Colle un lien YouTube</label><input className="modal-input" value={youtube} onChange={e=>setYoutube(e.target.value)} placeholder="https://youtube.com/watch?v=…"/>{youtube.trim()&&!getYouTubeVideoId(youtube)&&<p className="auth-error">Lien YouTube non reconnu. Utilise un lien youtube.com/watch, youtu.be, /shorts ou /live.</p>}{getYouTubeVideoId(youtube)&&<div style={{position:'relative',width:'100%',paddingTop:'56.25%',marginTop:14,background:'#08080c',borderRadius:8,overflow:'hidden'}}><iframe title="Lecteur YouTube" src={'https://www.youtube-nocookie.com/embed/'+getYouTubeVideoId(youtube)} style={{position:'absolute',inset:0,width:'100%',height:'100%',border:0}} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/></div>}<p className="modal-note">Le lecteur YouTube officiel te permet d'écouter la référence dans SQD STUDIO. YouTube ne fournit pas le fichier audio à mixer dans les pistes : pour éditer et mixer le son, importe un fichier audio que tu as le droit d'utiliser.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Fermer</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Choisir un fichier audio</button></div></div></div>}
     <div className="toast" role="status"><span className="toast-mark"><AudioLines size={14}/></span>{notice}</div>
   </div>
 }
