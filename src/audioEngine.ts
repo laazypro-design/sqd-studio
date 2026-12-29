@@ -24,7 +24,14 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
     const fx = {...{tone:100,echo:0,reverb:0,pan:0},...track.effects}
     const source = output.createBufferSource(); source.buffer = buffer
     const filter = output.createBiquadFilter(); filter.type='lowpass'; filter.frequency.value=300+clamp(fx.tone,0,100)*197
-    const gain = output.createGain(); gain.gain.value=clamp(track.volume/100,0,1)*clamp(master,0,1)
+    const gain = output.createGain()
+    const masterGain=clamp(master,0,1)
+    const points=[...(track.volumeAutomation||[])].sort((a,b)=>a.time-b.time)
+    gain.gain.setValueAtTime(clamp(track.volume/100,0,1)*masterGain,0)
+    for(const point of points){
+      const at=Math.max(0,point.time)
+      gain.gain.linearRampToValueAtTime(clamp(point.value/100,0,1)*masterGain,at)
+    }
     const panner = output.createStereoPanner(); panner.pan.value=clamp(fx.pan/100,-1,1)
     const delay = output.createDelay(1.5); delay.delayTime.value=0.28
     const echoWet = output.createGain(); echoWet.gain.value=clamp(fx.echo,0,100)/100*0.65
