@@ -1,8 +1,25 @@
+export type AutomationPoint = { time: number; value: number }
+export type TrackEffects = {
+  tone: number
+  echo: number
+  reverb: number
+  pan: number
+}
 export type StoredTrack = {
   id: string; name: string; blob: Blob; duration: number; color: string;
   volume: number; muted: boolean; solo: boolean; offset: number;
+  effects?: TrackEffects
+  volumeAutomation?: AutomationPoint[]
+  effectAutomation?: { time: number; tone?: number; echo?: number; reverb?: number }[]
+  pitchCorrection?: { enabled: boolean; key: string; scale: 'major' | 'minor' | 'chromatic'; amount: number; speed: number; preset: string }
+  midiNotes?: { id: string; note: number; start: number; duration: number; velocity: number }[]
 }
-export type StoredProject = { id: string; name: string; updatedAt: number; tracks: StoredTrack[]; bpm: number; meter: string; }
+export type CollaborationMode = 'invite_only' | 'link'
+export type CollaboratorRole = 'owner' | 'editor' | 'recorder' | 'listener'
+export type StoredProject = {
+  id: string; name: string; updatedAt: number; tracks: StoredTrack[]; bpm: number; meter: string;
+  collaboration?: { mode: CollaborationMode; linkEnabled: boolean; linkToken?: string; }
+}
 const DB_NAME = 'sqd-studio-v1', STORE = 'projects';
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
