@@ -78,6 +78,7 @@ export function StudioApp() {
     void refreshProjects()
     return ()=>{subscription.unsubscribe();tracks.forEach(t=>URL.revokeObjectURL(t.url));stream.current?.getTracks().forEach(t=>t.stop())}
   },[])
+  useEffect(()=>{if(cloudUserId)void refreshProjects()},[cloudUserId,refreshProjects])
   useEffect(()=>{
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
     setSaving('Enregistrement…')
