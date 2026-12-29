@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { AudioLines, LockKeyhole, Mail, Music2 } from 'lucide-react'
 
-export default function AuthGate({ children }: { children: React.ReactNode }) {
+export default function AuthGate({ children }: { children: ReactNode }) {
   const [session,setSession]=useState<Session|null>(null)
   const [loading,setLoading]=useState(true)
   const [mode,setMode]=useState<'login'|'signup'|'forgot'|'reset'>('login')
