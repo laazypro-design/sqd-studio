@@ -1,4 +1,5 @@
 export type TrackEffectNodes = {
+  source: MediaElementAudioSourceNode
   filter: BiquadFilterNode
   delay: DelayNode
   wet: GainNode
@@ -17,7 +18,7 @@ export function connectTrackEffects(element: HTMLAudioElement, context: AudioCon
   filter.connect(delay)
   delay.connect(wet)
   wet.connect(context.destination)
-  return { filter, delay, wet }
+  return { source, filter, delay, wet }
 }
 export function updateTrackEffects(nodes: TrackEffectNodes, tone: number, echo: number) {
   nodes.filter.frequency.setTargetAtTime(300 + tone * 197, nodes.filter.context.currentTime, 0.03)
