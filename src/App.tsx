@@ -161,19 +161,41 @@ export function StudioApp() {
     timer.current=window.requestAnimationFrame(tick)
     return()=>{if(timer.current!==null)window.cancelAnimationFrame(timer.current)}
   },[playing,duration])
+  // Keep audio playback independent from the visual playhead.
+  // Updating React state at 30 FPS must never seek the media elements repeatedly.
   useEffect(()=>{
     tracks.forEach(t=>{
-      const el=audio.current[t.id]; if(!el)return
-      el.volume=Math.max(0,Math.min(1,master/100*t.volume/100))
+      const el=audio.current[t.id]
+      if(el)el.volume=Math.max(0,Math.min(1,master/100*t.volume/100))
+    })
+  },[tracks,master])
+
+  useEffect(()=>{
+    tracks.forEach(t=>{
+      const el=audio.current[t.id]
+      if(!el)return
       if(playing&&activeTracks.some(a=>a.id===t.id)){
         const local=position-t.offset
-        if(local>=0&&local<t.duration){if(Math.abs(el.currentTime-local)>.18)el.currentTime=local;if(el.paused)void el.play().catch(()=>{})}
-        else if(!el.paused)el.pause()
-      }else if(!playing&&!el.paused)el.pause()
+        if(local>=0&&local<t.duration){
+          if(Math.abs(el.currentTime-local)>0.08)el.currentTime=local
+          if(el.paused)void el.play().catch(()=>setNotice('Lecture impossible. Vérifie le format du fichier audio.'))
+        }else if(!el.paused)el.pause()
+      }else if(!el.paused)el.pause()
     })
-  },[position,playing,tracks,master,activeTracks])
+  },[playing,tracks,activeTracks])
 
-  const seek=(v:number)=>{const p=Math.max(0,Math.min(duration,v));setPosition(p);tracks.forEach(t=>{const el=audio.current[t.id];if(el&&p>=t.offset&&p<t.offset+t.duration)el.currentTime=p-t.offset})}
+  const seek=(v:number)=>{
+    const p=Math.max(0,Math.min(duration,v))
+    setPosition(p)
+    tracks.forEach(t=>{
+      const el=audio.current[t.id]
+      if(!el)return
+      if(p>=t.offset&&p<t.offset+t.duration){
+        el.currentTime=p-t.offset
+        if(playing&&activeTracks.some(a=>a.id===t.id))void el.play().catch(()=>{})
+      }else if(!el.paused)el.pause()
+    })
+  }
   const importFiles=(files:FileList|File[])=>{
     const accepted=Array.from(files).filter(f=>f.type.startsWith('audio/')||/\.(mp3|wav|m4a|ogg|flac|aac|webm)$/i.test(f.name))
     if(!accepted.length){setNotice('Format non reconnu. Choisis un fichier audio.');return}
