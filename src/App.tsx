@@ -149,19 +149,20 @@ export function StudioApp() {
     return()=>{cancelled=true}
   },[waveformKey])
   const refreshProjects=useCallback(async()=>{
-    try {
-      const local = await listProjects()
-      if (supabase && cloudUserId) {
-        try {
-          const cloud = await listCloudProjects(supabase)
-          const merged = new Map(local.map(item => [item.id, item]))
-          cloud.forEach(item => merged.set(item.id, item))
-          const all = Array.from(merged.values()).sort((a,b) => b.updatedAt-a.updatedAt)
-          setProjects(all)
-          for (const item of cloud) await saveProject(item)
-        } catch { setProjects(local); setNotice('Cloud indisponible : tes projets locaux restent accessibles.') }
-      } else setProjects(local)
-    } catch { setNotice('Stockage local indisponible dans ce navigateur.') }
+    if (supabase && cloudUserId) {
+      try {
+        const cloud = await listCloudProjects(supabase)
+        setProjects(cloud.sort((a,b)=>b.updatedAt-a.updatedAt))
+        for (const item of cloud) await saveProject(item)
+        setSaving('Projets chargés depuis le cloud')
+      } catch (error) {
+        setNotice('Impossible de charger les projets du cloud : '+(error instanceof Error?error.message:'erreur inconnue')+'. Vérifie ta connexion.')
+        setProjects([])
+      }
+      return
+    }
+    try { setProjects(await listProjects()) }
+    catch { setNotice('Connexion au cloud nécessaire pour accéder aux projets.') }
   },[cloudUserId])
   useEffect(()=>{
     if (!supabase) { void refreshProjects(); return }
@@ -329,7 +330,28 @@ export function StudioApp() {
     if(name?.trim())updateTrack(id,{name:name.trim()})
   }
   const remove=(id:string)=>{const t=tracks.find(x=>x.id===id);if(t)URL.revokeObjectURL(t.url);delete audio.current[id];setTracks(x=>x.filter(y=>y.id!==id));setNotice('Piste supprimée.')}
-  const loadProject=async(p:StoredProject)=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));setTracks(p.tracks.map(t=>({...t,url:URL.createObjectURL(t.blob)})));setProject(p);setBpm(p.bpm||120);setMastering(p.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75});setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Projet « '+p.name+' » ouvert.')}
+  const loadProject=async(p:StoredProject)=>{
+    try {
+      let source=p
+      if(supabase&&cloudUserId){
+        setNotice('Chargement du projet depuis le cloud…')
+        const cloudProjects=await listCloudProjects(supabase)
+        const cloudProject=cloudProjects.find(item=>item.id===p.id)
+        if(!cloudProject)throw new Error('Ce projet est introuvable dans ton espace cloud ou tu n’as pas accès à ses fichiers.')
+        source=cloudProject
+        await saveProject(source)
+      }
+      Object.values(audio.current).forEach(a=>a?.pause())
+      tracks.forEach(t=>URL.revokeObjectURL(t.url))
+      setTracks(source.tracks.map(t=>({...t,url:URL.createObjectURL(t.blob)})))
+      setProject(source);setBpm(source.bpm||120)
+      setMastering(source.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
+      setPosition(0);setPlaying(false);setShowProjects(false)
+      setNotice('Projet « '+source.name+' » ouvert depuis le cloud.')
+    } catch(error) {
+      setNotice('Ouverture impossible : '+(error instanceof Error?error.message:'erreur inconnue'))
+    }
+  }
   const createProject=()=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));const p=newProject('Nouveau projet');setProject(p);setTracks([]);setBpm(120);setMastering({preset:'clean',intensity:35,bass:0,presence:1,loudness:75});setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Nouveau projet créé.')}
   const duplicateProject=async(p:StoredProject)=>{const copy={...p,id:crypto.randomUUID(),name:p.name+' — copie',updatedAt:Date.now()};await saveProject(copy);await refreshProjects();setNotice('Projet dupliqué.')}
   const removeProject=async(p:StoredProject)=>{if(!window.confirm('Supprimer définitivement « '+p.name+' » et ses fichiers audio ?'))return;await deleteProject(p.id);await refreshProjects();if(project.id===p.id)createProject();setNotice('Projet supprimé.')}
