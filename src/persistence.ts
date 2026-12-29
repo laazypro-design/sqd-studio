@@ -16,9 +16,11 @@ export type StoredTrack = {
 }
 export type CollaborationMode = 'invite_only' | 'link'
 export type CollaboratorRole = 'owner' | 'editor' | 'recorder' | 'listener'
+export type MasteringSettings = { preset: 'clean' | 'warm' | 'loud' | 'custom'; intensity: number; bass: number; presence: number; loudness: number }
 export type StoredProject = {
   id: string; name: string; updatedAt: number; tracks: StoredTrack[]; bpm: number; meter: string;
   collaboration?: { mode: CollaborationMode; linkEnabled: boolean; linkToken?: string; }
+  mastering?: MasteringSettings
 }
 const DB_NAME = 'sqd-studio-v1', STORE = 'projects';
 function openDb(): Promise<IDBDatabase> {
