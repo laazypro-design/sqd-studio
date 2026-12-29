@@ -92,7 +92,11 @@ for all to authenticated using (
   exists(select 1 from public.projects p where p.id=project_id and p.user_id=(select auth.uid()))
 );
 
-create or replace function public.accept_project_invitation(invitation_token text)
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
+create or replace function private.accept_project_invitation(invitation_token text)
 returns uuid language plpgsql security definer
 set search_path = public, auth, pg_temp
 as $$
@@ -119,7 +123,7 @@ begin
 end;
 $$;
 
-revoke all on function public.accept_project_invitation(text) from public;
-grant execute on function public.accept_project_invitation(text) to authenticated;
+revoke all on function private.accept_project_invitation(text) from public, anon;
+grant execute on function private.accept_project_invitation(text) to authenticated;
 grant execute on function public.is_project_member(uuid) to authenticated;
 grant execute on function public.project_member_role(uuid) to authenticated;
