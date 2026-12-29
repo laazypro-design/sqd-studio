@@ -1,5 +1,9 @@
 -- SQD STUDIO collaboration foundation.
 -- Apply after 20261229000100_private_projects.sql using Supabase CLI.
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
 create table if not exists public.project_collaborators (
   project_id uuid not null references public.projects(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
