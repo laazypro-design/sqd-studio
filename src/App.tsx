@@ -57,6 +57,7 @@ export function StudioApp() {
         nodes.filter.disconnect()
         nodes.delay.disconnect()
         nodes.wet.disconnect()
+        nodes.feedback.disconnect()
         delete effectNodes.current[id]
       }
     })
@@ -74,6 +75,7 @@ export function StudioApp() {
       nodes.filter.disconnect()
       nodes.delay.disconnect()
       nodes.wet.disconnect()
+      nodes.feedback.disconnect()
     })
     effectNodes.current={}
     if(audioContext.current){void audioContext.current.close();audioContext.current=null}
