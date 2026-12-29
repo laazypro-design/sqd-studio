@@ -117,7 +117,7 @@ begin
   end if;
   insert into public.project_collaborators(project_id,user_id,role,invited_by)
   values(invitation.project_id,auth.uid(),invitation.role,invitation.invited_by)
-  on conflict(project_id,user_id) do update set role=excluded.role;
+  on conflict(project_id,user_id) do nothing;
   update public.project_invitations set accepted_at=timezone('utc',now()) where id=invitation.id;
   return invitation.project_id;
 end;
