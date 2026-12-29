@@ -61,11 +61,12 @@ export function StudioApp() {
   useEffect(()=>{if(tab==='Collaboration')void refreshCollaboration()},[tab,refreshCollaboration])
   useEffect(()=>{
     if(tab!=='Collaboration'||!supabase||!cloudUserId)return
+    const client=supabase
     let active=true
     let leave:(()=>Promise<unknown>)|undefined
-    void supabase.auth.getUser().then(({data})=>{
+    void client.auth.getUser().then(({data})=>{
       if(!active||!data.user)return
-      const session=joinProjectRealtime(supabase,project.id,{id:data.user.id,displayName:data.user.user_metadata?.display_name||data.user.email},members=>setOnlineMembers(members),()=>{})
+      const session=joinProjectRealtime(client,project.id,{id:data.user.id,displayName:data.user.user_metadata?.display_name||data.user.email},members=>setOnlineMembers(members),()=>{})
       leave=session.leave
     }).catch(()=>setNotice('Présence en direct indisponible pour le moment.'))
     return ()=>{active=false;setOnlineMembers([]);if(leave)void leave()}
