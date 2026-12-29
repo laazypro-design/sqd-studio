@@ -125,6 +125,8 @@ $$;
 
 revoke all on function private.accept_project_invitation(text) from public, anon;
 grant execute on function private.accept_project_invitation(text) to authenticated;
+revoke all on function public.is_project_member(uuid) from public, anon;
+revoke all on function public.project_member_role(uuid) from public, anon;
 grant execute on function public.is_project_member(uuid) to authenticated;
 grant execute on function public.project_member_role(uuid) to authenticated;
 
