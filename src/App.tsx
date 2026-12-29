@@ -135,14 +135,29 @@ export function StudioApp() {
 
   useEffect(()=>{
     if(!playing)return
-    timer.current=window.setInterval(()=>{
-      setPosition(p=>{
-        const next=p+0.05
-        if(next>=duration){setPlaying(false);Object.values(audio.current).forEach(a=>a?.pause());return duration}
-        return next
-      })
-    },50)
-    return()=>{if(timer.current)window.clearInterval(timer.current)}
+    let previousTime=performance.now()
+    let accumulated=0
+    const tick=(now:number)=>{
+      const elapsed=Math.min(0.1,Math.max(0,(now-previousTime)/1000))
+      previousTime=now
+      accumulated+=elapsed
+      if(accumulated>=1/30){
+        const advance=accumulated
+        accumulated=0
+        setPosition(p=>{
+          const next=p+advance
+          if(next>=duration){
+            setPlaying(false)
+            Object.values(audio.current).forEach(a=>a?.pause())
+            return duration
+          }
+          return next
+        })
+      }
+      timer.current=window.requestAnimationFrame(tick)
+    }
+    timer.current=window.requestAnimationFrame(tick)
+    return()=>{if(timer.current!==null)window.cancelAnimationFrame(timer.current)}
   },[playing,duration])
   useEffect(()=>{
     tracks.forEach(t=>{
