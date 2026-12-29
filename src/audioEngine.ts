@@ -16,8 +16,13 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
   } finally { await ctx.close(); }
   const sampleRate = Math.max(44100, ...decoded.map(x => x.buffer.sampleRate));
   const duration = Math.max(...decoded.map(x => x.track.offset + x.buffer.duration));
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('Durée du mixage invalide.');
   const frames = Math.ceil(duration * sampleRate);
   const channels = 2;
+  const dataBytes = frames * channels * 2;
+  if (!Number.isSafeInteger(frames) || dataBytes > 0xffffffff - 36) {
+    throw new Error('Ce mixage est trop volumineux pour un fichier WAV standard. Réduis la durée du projet.');
+  }
   const output = new OfflineAudioContext(channels, frames, sampleRate);
   for (const {track,buffer} of decoded) {
     const source = output.createBufferSource();
@@ -28,7 +33,6 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
     source.start(Math.max(0,track.offset));
   }
   const rendered = await output.startRendering();
-  const dataBytes = frames * channels * 2;
   const wav = new ArrayBuffer(44 + dataBytes);
   const view = new DataView(wav);
   writeString(view,0,'RIFF'); view.setUint32(4,36+dataBytes,true); writeString(view,8,'WAVE');
@@ -36,9 +40,13 @@ export async function exportWav(tracks: StoredTrack[], master = 1): Promise<Blob
   view.setUint16(22,channels,true); view.setUint32(24,sampleRate,true);
   view.setUint32(28,sampleRate*channels*2,true); view.setUint16(32,channels*2,true);
   view.setUint16(34,16,true); writeString(view,36,'data'); view.setUint32(40,dataBytes,true);
+  const renderedChannels = Array.from(
+    {length:channels},
+    (_,channel)=>rendered.getChannelData(Math.min(channel,rendered.numberOfChannels-1))
+  );
   let p=44;
-  for (let i=0;i<frames;i++) for (let c=0;c<channels;c++) {
-    const sample = Math.max(-1,Math.min(1,rendered.getChannelData(Math.min(c,rendered.numberOfChannels-1))[i] || 0));
+  for (let i=0;i<frames;i++) for (let channel=0;channel<channels;channel++) {
+    const sample = Math.max(-1,Math.min(1,renderedChannels[channel][i] || 0));
     view.setInt16(p, sample < 0 ? sample*32768 : sample*32767, true); p+=2;
   }
   return new Blob([wav],{type:'audio/wav'});
