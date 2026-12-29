@@ -127,3 +127,28 @@ revoke all on function private.accept_project_invitation(text) from public, anon
 grant execute on function private.accept_project_invitation(text) to authenticated;
 grant execute on function public.is_project_member(uuid) to authenticated;
 grant execute on function public.project_member_role(uuid) to authenticated;
+
+
+-- Private Realtime channels: only project members can join, publish presence, or broadcast.
+drop policy if exists "project members receive collaboration realtime" on realtime.messages;
+create policy "project members receive collaboration realtime"
+on realtime.messages for select to authenticated
+using (
+  extension in ('broadcast','presence')
+  and exists (
+    select 1 from public.projects p
+    where realtime.topic() = 'project:' || p.id::text
+      and public.is_project_member(p.id)
+  )
+);
+drop policy if exists "project members publish collaboration realtime" on realtime.messages;
+create policy "project members publish collaboration realtime"
+on realtime.messages for insert to authenticated
+with check (
+  extension in ('broadcast','presence')
+  and exists (
+    select 1 from public.projects p
+    where realtime.topic() = 'project:' || p.id::text
+      and public.is_project_member(p.id)
+  )
+);
