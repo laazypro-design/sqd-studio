@@ -23,6 +23,17 @@ const extensionFor = (track: StoredTrack) => {
 }
 
 export async function saveProjectToCloud(client: SupabaseClient, project: StoredProject, userId: string) {
+  const { error: initialProjectError } = await client.from('projects').upsert({
+    id: project.id,
+    user_id: userId,
+    name: project.name.trim().slice(0, 120) || 'Sans titre',
+    bpm: project.bpm,
+    time_signature: project.meter,
+    timeline_state: { tracks: [], meter: project.meter },
+    updated_at: new Date().toISOString(),
+  }, { onConflict: 'id' })
+  if (initialProjectError) throw initialProjectError
+
   const tracks: CloudTrack[] = []
   for (const track of project.tracks) {
     const storagePath = userId + '/' + project.id + '/' + track.id + '.' + extensionFor(track)
@@ -34,17 +45,6 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
     const { blob, ...metadata } = track
     tracks.push({ ...metadata, storagePath })
   }
-
-  const { error: projectError } = await client.from('projects').upsert({
-    id: project.id,
-    user_id: userId,
-    name: project.name.trim().slice(0, 120) || 'Sans titre',
-    bpm: project.bpm,
-    time_signature: project.meter,
-    timeline_state: { tracks, meter: project.meter },
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'id' })
-  if (projectError) throw projectError
 
   if (tracks.length) {
     const assets = tracks.map(track => ({
@@ -58,6 +58,12 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
     const { error: assetError } = await client.from('project_assets').upsert(assets, { onConflict: 'storage_path' })
     if (assetError) throw assetError
   }
+
+  const { error: finalProjectError } = await client.from('projects').update({
+    timeline_state: { tracks, meter: project.meter },
+    updated_at: new Date().toISOString(),
+  }).eq('id', project.id)
+  if (finalProjectError) throw finalProjectError
 }
 
 export async function listCloudProjects(client: SupabaseClient): Promise<StoredProject[]> {
