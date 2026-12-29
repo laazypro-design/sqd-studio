@@ -74,7 +74,7 @@ export async function removeProjectCollaborator(client: SupabaseClient, projectI
 }
 
 export async function acceptProjectInvitation(client: SupabaseClient, token: string) {
-  const { data, error } = await client.rpc('accept_project_invitation', { invitation_token: token })
+  const { data, error } = await client.schema('private').rpc('accept_project_invitation', { invitation_token: token })
   if (error) throw error
   return data as string
 }
