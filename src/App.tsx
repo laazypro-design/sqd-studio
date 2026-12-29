@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
 import { deleteProject, listProjects, newProject, saveProject, type StoredProject, type StoredTrack } from './persistence'
 import { exportWav } from './audioEngine'
@@ -93,7 +93,7 @@ export default function App() {
   const removeProject=async(p:StoredProject)=>{if(!window.confirm('Supprimer définitivement « '+p.name+' » et ses fichiers audio ?'))return;await deleteProject(p.id);await refreshProjects();if(project.id===p.id)createProject();setNotice('Projet supprimé.')}
   const exportMix=async()=>{try{setNotice('Rendu du mixage WAV…');const blob=await exportWav(tracks,master/100);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(project.name||'SQD-STUDIO')+'.wav';a.click();URL.revokeObjectURL(url);setNotice('Mixage WAV exporté.')}catch(e){setNotice(e instanceof Error?e.message:'Échec de l’export WAV.')}}
 
-  const timelineClick=(e:React.MouseEvent<HTMLDivElement>)=>{if(dragging.current)return;const rect=e.currentTarget.getBoundingClientRect();seek(((e.clientX-rect.left)/rect.width)*(40/zoom))}
+  const timelineClick=(e:MouseEvent<HTMLDivElement>)=>{if(dragging.current)return;const rect=e.currentTarget.getBoundingClientRect();seek(((e.clientX-rect.left)/rect.width)*(40/zoom))}
   const updateTrack=(id:string,patch:Partial<Track>)=>setTracks(ts=>ts.map(t=>t.id===id?{...t,...patch}:t))
   const addBeatViaFile=()=>{setShowYoutube(false);fileInput.current?.click();setNotice('Télécharge ou récupère légalement le beat auprès de son créateur, puis importe le fichier audio ici. SQD STUDIO ne télécharge pas les vidéos YouTube.')}
 
