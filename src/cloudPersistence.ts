@@ -7,7 +7,7 @@ type CloudProjectRow = {
   name: string
   bpm: number
   time_signature: string
-  timeline_state: { tracks?: CloudTrack[]; meter?: string }
+  timeline_state: { tracks?: CloudTrack[]; meter?: string; mastering?: StoredProject['mastering'] }
   updated_at: string
 }
 
@@ -29,7 +29,7 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
     name: project.name.trim().slice(0, 120) || 'Sans titre',
     bpm: project.bpm,
     time_signature: project.meter,
-    timeline_state: { tracks: [], meter: project.meter },
+    timeline_state: { tracks: [], meter: project.meter, mastering: project.mastering },
     updated_at: new Date().toISOString(),
   }, { onConflict: 'id' })
   if (initialProjectError) throw initialProjectError
@@ -85,7 +85,7 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
   }
 
   const { error: finalProjectError } = await client.from('projects').update({
-    timeline_state: { tracks, meter: project.meter },
+    timeline_state: { tracks, meter: project.meter, mastering: project.mastering },
     updated_at: new Date().toISOString(),
   }).eq('id', project.id)
   if (finalProjectError) throw finalProjectError
@@ -113,6 +113,7 @@ export async function listCloudProjects(client: SupabaseClient): Promise<StoredP
       tracks: storedTracks,
       bpm: row.bpm,
       meter: row.time_signature || row.timeline_state?.meter || '4/4',
+      mastering: row.timeline_state?.mastering,
     })
   }
   return result
