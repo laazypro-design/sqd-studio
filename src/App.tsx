@@ -176,12 +176,20 @@ export function StudioApp() {
     const token=new URLSearchParams(window.location.search).get('invite')
     if(!token)return
     void acceptProjectInvitation(supabase,token).then(async projectId=>{
+      const sharedProjects=await listCloudProjects(supabase)
+      const shared=sharedProjects.find(item=>item.id===projectId)
+      if(!shared)throw new Error('Invitation acceptée, mais le projet partagé est introuvable. Demande au propriétaire de vérifier le partage.')
+      await saveProject(shared)
       const url=new URL(window.location.href);url.searchParams.delete('invite');window.history.replaceState({},'',url.toString())
-      setNotice('Invitation acceptée. Le projet partagé est maintenant accessible.')
-      await refreshProjects()
-      const shared=(await listProjects()).find(item=>item.id===projectId)
-      if(shared){setProject(shared);setTracks(shared.tracks.map((track,index)=>({...track,url:URL.createObjectURL(track.blob)})));setBpm(shared.bpm||120)}
-    }).catch(error=>setNotice(error instanceof Error?error.message:'Impossible d’accepter cette invitation. Vérifie le compte connecté et la validité du lien.'))
+      setProject(shared)
+      setTracks(shared.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
+      setBpm(shared.bpm||120)
+      setProjects(current=>[shared,...current.filter(item=>item.id!==shared.id)])
+      setNotice('Invitation acceptée. Le projet partagé est ouvert.')
+    }).catch(error=>{
+      const message=error&&typeof error==='object'&&'message' in error?String(error.message):'Erreur inconnue'
+      setNotice('Impossible d’accepter cette invitation : '+message)
+    })
   },[cloudUserId,refreshProjects])
   useEffect(()=>{
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
