@@ -1,0 +1,44 @@
+export type StoredTrack = {
+  id: string; name: string; blob: Blob; duration: number; color: string;
+  volume: number; muted: boolean; solo: boolean; offset: number;
+}
+export type StoredProject = { id: string; name: string; updatedAt: number; tracks: StoredTrack[]; bpm: number; meter: string; }
+const DB_NAME = 'sqd-studio-v1', STORE = 'projects';
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: 'id' });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+export async function listProjects(): Promise<StoredProject[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
+    req.onsuccess = () => resolve((req.result as StoredProject[]).sort((a,b) => b.updatedAt-a.updatedAt));
+    req.onerror = () => reject(req.error);
+  });
+}
+export async function saveProject(project: StoredProject): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put({ ...project, updatedAt: Date.now() });
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+export async function deleteProject(id: string): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+export const newProject = (name = 'Nouveau projet'): StoredProject => ({
+  id: crypto.randomUUID(), name, updatedAt: Date.now(), tracks: [], bpm: 120, meter: '4/4'
+});
