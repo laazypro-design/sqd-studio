@@ -152,3 +152,44 @@ with check (
       and public.is_project_member(p.id)
   )
 );
+
+
+-- Invitees can only see their own pending invitation and accept it once.
+drop policy if exists "invitees read their invitation" on public.project_invitations;
+create policy "invitees read their invitation"
+on public.project_invitations for select to authenticated
+using (email = lower((select auth.jwt() ->> 'email')));
+
+drop policy if exists "invitees accept their invitation" on public.project_invitations;
+create policy "invitees accept their invitation"
+on public.project_invitations for update to authenticated
+using (
+  email = lower((select auth.jwt() ->> 'email'))
+  and accepted_at is null
+  and expires_at > timezone('utc', now())
+)
+with check (
+  email = lower((select auth.jwt() ->> 'email'))
+  and accepted_at is not null
+);
+
+grant select on public.project_invitations to authenticated;
+revoke update on public.project_invitations from authenticated;
+grant update (accepted_at) on public.project_invitations to authenticated;
+
+drop policy if exists "invitees join invited project" on public.project_collaborators;
+create policy "invitees join invited project"
+on public.project_collaborators for insert to authenticated
+with check (
+  user_id = (select auth.uid())
+  and exists (
+    select 1 from public.project_invitations i
+    where i.project_id = project_collaborators.project_id
+      and i.email = lower((select auth.jwt() ->> 'email'))
+      and i.role = project_collaborators.role
+      and i.invited_by = project_collaborators.invited_by
+      and i.accepted_at is null
+      and i.expires_at > timezone('utc', now())
+  )
+);
+drop function if exists private.accept_project_invitation(text);
