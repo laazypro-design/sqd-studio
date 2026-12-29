@@ -27,7 +27,7 @@ create unique index if not exists project_invitations_pending_email_idx
 alter table public.project_collaborators enable row level security;
 alter table public.project_invitations enable row level security;
 
-create or replace function public.is_project_member(target_project uuid)
+create or replace function private.is_project_member(target_project uuid)
 returns boolean language sql stable security definer
 set search_path = public, pg_temp
 as $$
@@ -38,7 +38,7 @@ as $$
   );
 $$;
 
-create or replace function public.project_member_role(target_project uuid)
+create or replace function private.project_member_role(target_project uuid)
 returns text language sql stable security definer
 set search_path = public, pg_temp
 as $$
@@ -49,19 +49,19 @@ $$;
 
 drop policy if exists "owners read projects" on public.projects;
 create policy "owners and collaborators read projects" on public.projects
-for select to authenticated using (user_id = (select auth.uid()) or public.is_project_member(id));
+for select to authenticated using (user_id = (select auth.uid()) or private.is_project_member(id));
 
 drop policy if exists "owners update projects" on public.projects;
 create policy "owners and editors update projects" on public.projects
 for update to authenticated using (
-  user_id = (select auth.uid()) or public.project_member_role(id) = 'editor'
+  user_id = (select auth.uid()) or private.project_member_role(id) = 'editor'
 ) with check (
-  user_id = (select auth.uid()) or public.project_member_role(id) = 'editor'
+  user_id = (select auth.uid()) or private.project_member_role(id) = 'editor'
 );
 
 drop policy if exists "owners read project assets" on public.project_assets;
 create policy "project members read assets" on public.project_assets
-for select to authenticated using (public.is_project_member(project_id));
+for select to authenticated using (private.is_project_member(project_id));
 
 drop policy if exists "owners read private project audio" on storage.objects;
 create policy "project members read private project audio" on storage.objects
@@ -70,13 +70,13 @@ for select to authenticated using (
   and exists (
     select 1 from public.projects p
     where p.id::text = (storage.foldername(name))[2]
-      and public.is_project_member(p.id)
+      and private.is_project_member(p.id)
   )
 );
 
 drop policy if exists "project owners manage collaborators" on public.project_collaborators;
 create policy "project members read collaborator list" on public.project_collaborators
-for select to authenticated using (public.is_project_member(project_id));
+for select to authenticated using (private.is_project_member(project_id));
 create policy "project owners manage collaborators" on public.project_collaborators
 for all to authenticated using (
   exists(select 1 from public.projects p where p.id=project_id and p.user_id=(select auth.uid()))
@@ -125,10 +125,10 @@ $$;
 
 revoke all on function private.accept_project_invitation(text) from public, anon;
 grant execute on function private.accept_project_invitation(text) to authenticated;
-revoke all on function public.is_project_member(uuid) from public, anon;
-revoke all on function public.project_member_role(uuid) from public, anon;
-grant execute on function public.is_project_member(uuid) to authenticated;
-grant execute on function public.project_member_role(uuid) to authenticated;
+revoke all on function private.is_project_member(uuid) from public, anon;
+revoke all on function private.project_member_role(uuid) from public, anon;
+grant execute on function private.is_project_member(uuid) to authenticated;
+grant execute on function private.project_member_role(uuid) to authenticated;
 
 
 -- Private Realtime channels: only project members can join, publish presence, or broadcast.
@@ -140,7 +140,7 @@ using (
   and exists (
     select 1 from public.projects p
     where realtime.topic() = 'project:' || p.id::text
-      and public.is_project_member(p.id)
+      and private.is_project_member(p.id)
   )
 );
 drop policy if exists "project members publish collaboration realtime" on realtime.messages;
@@ -151,7 +151,7 @@ with check (
   and exists (
     select 1 from public.projects p
     where realtime.topic() = 'project:' || p.id::text
-      and public.is_project_member(p.id)
+      and private.is_project_member(p.id)
   )
 );
 
