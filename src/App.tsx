@@ -203,7 +203,7 @@ export function StudioApp() {
         if (supabase && cloudUserId) {
           setSaving('Synchronisation cloud…')
           try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud') }
-          catch (error) { setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé : '+(error instanceof Error?error.message:'erreur inconnue')+'. Ta copie locale est conservée.') }
+          catch (error) { const detail=error&&typeof error==='object'&&'message' in error?String(error.message):typeof error==='string'?error:JSON.stringify(error); setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé : '+(detail||'erreur inconnue')+'. Ta copie locale est conservée.') }
         } else setSaving('Sauvegardé localement')
       } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
     },500)
