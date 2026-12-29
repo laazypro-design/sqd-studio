@@ -52,7 +52,7 @@ export default function App() {
 
   useEffect(() => {
     Object.values(audioRefs.current).forEach(audio => {
-      if (audio) audio.volume = masterVolume / 100
+      if (audio) { const track = tracks.find(item => item.id === audio.dataset.trackId); audio.volume = (masterVolume / 100) * ((track?.volume ?? 100) / 100) }
     })
   }, [masterVolume, tracks])
 
@@ -200,7 +200,7 @@ export default function App() {
               {tracks.map((track, index) => <div className="track-row" key={track.id}>
                 <div className="track-info"><div className="track-color" style={{background:track.color}}/><div className="track-text"><strong>{track.name}</strong><span>AUDIO · {track.duration ? formatTime(track.duration) : 'Piste importée'}</span></div><button className="mini-icon" title={track.muted ? 'Activer' : 'Muet'} onClick={() => setTracks(current => current.map(t => t.id === track.id ? {...t, muted:!t.muted} : t))}>{track.muted ? <VolumeX size={14}/> : <Volume2 size={14}/>}</button><button className="mini-icon remove" title="Supprimer" onClick={() => removeTrack(track.id)}><X size={14}/></button></div>
                 <div className="wave-area"><div className="waveform" style={{opacity:track.muted ? .25 : 1}}>{bars.map((height, i) => <span key={i} style={{height: (height * (0.65 + ((index + 1) % 3) * .12)) + '%', background:track.color}}/>)}</div><div className="clip-label">{track.name}</div></div>
-                <audio ref={node => {audioRefs.current[track.id] = node}} src={track.url} onEnded={() => {if (tracks.every(t => !audioRefs.current[t.id] || audioRefs.current[t.id]?.ended)) setPlaying(false)}} onLoadedMetadata={e => {const duration = e.currentTarget.duration; setTracks(current => current.map(t => t.id === track.id ? {...t,duration} : t))}} />
+                <audio ref={node => {audioRefs.current[track.id] = node}} src={track.url} data-track-id={track.id} onTimeUpdate={e => { if (playing && index === 0) setPosition(e.currentTarget.currentTime) }} onEnded={() => {if (tracks.every(t => !audioRefs.current[t.id] || audioRefs.current[t.id]?.ended)) setPlaying(false)}} onLoadedMetadata={e => {const duration = e.currentTarget.duration; setTracks(current => current.map(t => t.id === track.id ? {...t,duration} : t))}} />
               </div>)}
               <button className="add-track-row" onClick={() => fileInput.current?.click()}><Plus size={15}/> Ajouter une piste audio</button>
             </div>}
