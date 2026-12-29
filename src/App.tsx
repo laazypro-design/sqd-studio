@@ -138,7 +138,7 @@ export function StudioApp() {
     let previousTime=performance.now()
     let accumulated=0
     const tick=(now:number)=>{
-      const elapsed=Math.min(0.1,Math.max(0,(now-previousTime)/1000))
+      const elapsed=Math.max(0,(now-previousTime)/1000)
       previousTime=now
       accumulated+=elapsed
       if(accumulated>=1/30){
