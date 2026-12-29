@@ -15,7 +15,8 @@ export async function exportWav(tracks: StoredTrack[], master = 1, tone = 100, e
     }
   } finally { await ctx.close(); }
   const sampleRate = Math.max(44100, ...decoded.map(x => x.buffer.sampleRate));
-  const duration = Math.max(...decoded.map(x => x.track.offset + x.buffer.duration));
+  const dryDuration = Math.max(...decoded.map(x => x.track.offset + x.buffer.duration));
+  const duration = dryDuration + (echo > 0 ? 2 : 0);
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Durée du mixage invalide.');
   const frames = Math.ceil(duration * sampleRate);
   const channels = 2;
@@ -36,12 +37,16 @@ export async function exportWav(tracks: StoredTrack[], master = 1, tone = 100, e
     delay.delayTime.value = 0.28;
     const wet = output.createGain();
     wet.gain.value = Math.max(0,Math.min(0.65,echo / 100 * 0.65));
+    const feedback = output.createGain();
+    feedback.gain.value = 0.32;
     source.connect(filter);
     filter.connect(gain);
     gain.connect(output.destination);
     gain.connect(delay);
     delay.connect(wet);
     wet.connect(output.destination);
+    delay.connect(feedback);
+    feedback.connect(delay);
     source.start(Math.max(0,track.offset));
   }
   const rendered = await output.startRendering();
