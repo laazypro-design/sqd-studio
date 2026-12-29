@@ -6,8 +6,12 @@ import { exportWav } from './audioEngine'
 import { supabase } from './lib/supabase'
 import { connectTrackEffects, updateTrackEffects, type TrackEffectNodes } from './liveEffects'
 import { createStarterSample } from './sampleLibrary'
+import { MidiStudio } from './MidiStudio'
+import { joinProjectRealtime, type CollaborationPresence } from './collaborationRealtime'
+import { acceptProjectInvitation, createProjectInvitation, listProjectCollaborators, listProjectInvitations, removeProjectCollaborator, revokeProjectInvitation, type ProjectCollaborator, type ProjectInvitation } from './collaboration'
 
 type Track = StoredTrack & { url: string }
+const defaultEffects = { tone: 100, echo: 0, reverb: 0, pan: 0 }
 const palette = ['#9b7bff', '#ff9d59', '#5ed7c1', '#ed7cb5', '#78a8ff']
 const bars = Array.from({ length: 180 }, (_, i) => 12 + ((i * 37 + i * i * 13) % 70))
 const fmt = (v:number) => { const s=Math.max(0,Math.floor(v)); return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0') }
@@ -37,14 +41,46 @@ export function StudioApp() {
   const [saving,setSaving]=useState('Sauvegarde locale'),[renaming,setRenaming]=useState(false)
   const [showProjects,setShowProjects]=useState(false),[showYoutube,setShowYoutube]=useState(false),[showLibrary,setShowLibrary]=useState(false),[youtube,setYoutube]=useState('')
   const [bpm,setBpm]=useState(120),[selected,setSelected]=useState<string|null>(null)
-  const [effectTone,setEffectTone]=useState(100),[effectEcho,setEffectEcho]=useState(0)
+  const [mastering,setMastering]=useState<import('./persistence').MasteringSettings>(()=>project.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
+  const [inviteEmail,setInviteEmail]=useState(''),[inviteRole,setInviteRole]=useState<'editor'|'recorder'|'listener'>('editor'),[inviteUrl,setInviteUrl]=useState(''),[collaborators,setCollaborators]=useState<ProjectCollaborator[]>([]),[invitations,setInvitations]=useState<ProjectInvitation[]>([]),[collabBusy,setCollabBusy]=useState(false),[onlineMembers,setOnlineMembers]=useState<CollaborationPresence[]>([])
   const audioContext=useRef<AudioContext|null>(null),effectNodes=useRef<Record<string,TrackEffectNodes>>({})
   const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null)
   const recorder=useRef<MediaRecorder|null>(null),chunks=useRef<Blob[]>([]),stream=useRef<MediaStream|null>(null)
   const timer=useRef<number|null>(null),saveTimer=useRef<number|null>(null),dragging=useRef(false)
+  const realtime=useRef<ReturnType<typeof joinProjectRealtime>|null>(null),remoteSync=useRef(false),seekRef=useRef<(value:number)=>void>(()=>{}),lastRealtimeBroadcast=useRef(0)
   const duration=Math.max(40,...tracks.map(t=>t.offset+t.duration))
   const soloExists=tracks.some(t=>t.solo)
   const activeTracks=useMemo(()=>tracks.filter(t=>!t.muted&&(!soloExists||t.solo)),[tracks,soloExists])
+
+  const refreshCollaboration=useCallback(async()=>{
+    if(!supabase||!cloudUserId)return
+    try{
+      const [members,pending]=await Promise.all([listProjectCollaborators(supabase,project.id),listProjectInvitations(supabase,project.id)])
+      setCollaborators(members);setInvitations(pending)
+    }catch{setNotice('Impossible de charger les collaborateurs. Vérifie que la migration de collaboration est appliquée et que tu es propriétaire du projet.')}
+  },[cloudUserId,project.id])
+  useEffect(()=>{if(tab==='Collaboration')void refreshCollaboration()},[tab,refreshCollaboration])
+  useEffect(()=>{
+    if(tab!=='Collaboration'||!supabase||!cloudUserId)return
+    const client=supabase
+    let active=true
+    let leave:(()=>Promise<unknown>)|undefined
+    void client.auth.getUser().then(({data})=>{
+      if(!active||!data.user)return
+      const session=joinProjectRealtime(client,project.id,{id:data.user.id,displayName:data.user.user_metadata?.display_name||data.user.email},members=>setOnlineMembers(members),signal=>{
+        remoteSync.current=true
+        seekRef.current(signal.time)
+        if(signal.type==='transport'){
+          setPlaying(Boolean(signal.playing))
+          if(!signal.playing)Object.values(audio.current).forEach(element=>element?.pause())
+        }
+        window.setTimeout(()=>{remoteSync.current=false},400)
+      })
+      realtime.current=session
+      leave=session.leave
+    }).catch(()=>setNotice('Présence en direct indisponible pour le moment.'))
+    return ()=>{active=false;realtime.current=null;setOnlineMembers([]);if(leave)void leave()}
+  },[tab,cloudUserId,project.id])
 
   useEffect(()=>{
     if(!tracks.length)return
@@ -56,8 +92,11 @@ export function StudioApp() {
         nodes.source.disconnect()
         nodes.filter.disconnect()
         nodes.delay.disconnect()
-        nodes.wet.disconnect()
+        nodes.echoWet.disconnect()
         nodes.feedback.disconnect()
+        nodes.panner.disconnect()
+        nodes.convolver.disconnect()
+        nodes.reverbWet.disconnect()
         delete effectNodes.current[id]
       }
     })
@@ -67,15 +106,18 @@ export function StudioApp() {
         try{effectNodes.current[track.id]=connectTrackEffects(element,context)}catch{/* browser may already own this media element source */}
       }
     })
-    Object.values(effectNodes.current).forEach(nodes=>updateTrackEffects(nodes,effectTone,effectEcho))
-  },[tracks,effectTone,effectEcho])
+    tracks.forEach(track=>{const nodes=effectNodes.current[track.id];if(nodes)updateTrackEffects(nodes,track.effects||defaultEffects)})
+  },[tracks])
   useEffect(()=>()=> {
     Object.values(effectNodes.current).forEach(nodes=>{
       nodes.source.disconnect()
       nodes.filter.disconnect()
       nodes.delay.disconnect()
-      nodes.wet.disconnect()
+      nodes.echoWet.disconnect()
       nodes.feedback.disconnect()
+      nodes.panner.disconnect()
+      nodes.convolver.disconnect()
+      nodes.reverbWet.disconnect()
     })
     effectNodes.current={}
     if(audioContext.current){void audioContext.current.close();audioContext.current=null}
@@ -118,10 +160,22 @@ export function StudioApp() {
   },[])
   useEffect(()=>{if(cloudUserId)void refreshProjects()},[cloudUserId,refreshProjects])
   useEffect(()=>{
+    if(!cloudUserId||!supabase)return
+    const token=new URLSearchParams(window.location.search).get('invite')
+    if(!token)return
+    void acceptProjectInvitation(supabase,token).then(async projectId=>{
+      const url=new URL(window.location.href);url.searchParams.delete('invite');window.history.replaceState({},'',url.toString())
+      setNotice('Invitation acceptée. Le projet partagé est maintenant accessible.')
+      await refreshProjects()
+      const shared=(await listProjects()).find(item=>item.id===projectId)
+      if(shared){setProject(shared);setTracks(shared.tracks.map((track,index)=>({...track,url:URL.createObjectURL(track.blob)})));setBpm(shared.bpm||120)}
+    }).catch(error=>setNotice(error instanceof Error?error.message:'Impossible d’accepter cette invitation. Vérifie que tu es connecté avec la bonne adresse e-mail.'))
+  },[cloudUserId,refreshProjects])
+  useEffect(()=>{
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
     setSaving('Enregistrement…')
     saveTimer.current=window.setTimeout(async()=>{
-      const snapshot={...project, name:project.name.trim()||'Sans titre', bpm, tracks:tracks.map(({url,...t})=>t)}
+      const snapshot={...project, name:project.name.trim()||'Sans titre', bpm, mastering, tracks:tracks.map(({url,...t})=>t)}
       try {
         await saveProject(snapshot)
         setProjects(await listProjects())
@@ -133,7 +187,7 @@ export function StudioApp() {
       } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
     },500)
     return()=>{if(saveTimer.current)window.clearTimeout(saveTimer.current)}
-  },[project,tracks,bpm,cloudUserId])
+  },[project,tracks,bpm,mastering,cloudUserId])
 
   useEffect(()=>{
     if(!playing)return
@@ -161,19 +215,63 @@ export function StudioApp() {
     timer.current=window.requestAnimationFrame(tick)
     return()=>{if(timer.current!==null)window.cancelAnimationFrame(timer.current)}
   },[playing,duration])
+  // Keep audio playback independent from the visual playhead.
+  // Updating React state at 30 FPS must never seek the media elements repeatedly.
   useEffect(()=>{
     tracks.forEach(t=>{
-      const el=audio.current[t.id]; if(!el)return
-      el.volume=Math.max(0,Math.min(1,master/100*t.volume/100))
+      const el=audio.current[t.id]
+      if(!el)return
+      const points=[...(t.volumeAutomation||[])].sort((a,b)=>a.time-b.time)
+      let automated=t.volume
+      if(points.length){
+        if(position<=points[0].time)automated=points[0].value
+        else if(position>=points[points.length-1].time)automated=points[points.length-1].value
+        else {
+          const right=points.findIndex(point=>point.time>=position)
+          const left=points[right-1], next=points[right]
+          const ratio=(position-left.time)/Math.max(0.0001,next.time-left.time)
+          automated=left.value+(next.value-left.value)*ratio
+        }
+      }
+      el.volume=Math.max(0,Math.min(1,master/100*automated/100))
+    })
+  },[tracks,master,position])
+
+  useEffect(()=>{
+    tracks.forEach(t=>{
+      const el=audio.current[t.id]
+      if(!el)return
       if(playing&&activeTracks.some(a=>a.id===t.id)){
         const local=position-t.offset
-        if(local>=0&&local<t.duration){if(Math.abs(el.currentTime-local)>.18)el.currentTime=local;if(el.paused)void el.play().catch(()=>{})}
-        else if(!el.paused)el.pause()
-      }else if(!playing&&!el.paused)el.pause()
+        if(local>=0&&local<t.duration){
+          if(Math.abs(el.currentTime-local)>0.08)el.currentTime=local
+          if(el.paused)void el.play().catch(()=>setNotice('Lecture impossible. Vérifie le format du fichier audio.'))
+        }else if(!el.paused)el.pause()
+      }else if(!el.paused)el.pause()
     })
-  },[position,playing,tracks,master,activeTracks])
+  },[playing,tracks,activeTracks])
 
-  const seek=(v:number)=>{const p=Math.max(0,Math.min(duration,v));setPosition(p);tracks.forEach(t=>{const el=audio.current[t.id];if(el&&p>=t.offset&&p<t.offset+t.duration)el.currentTime=p-t.offset})}
+  const seek=(v:number)=>{
+    const p=Math.max(0,Math.min(duration,v))
+    setPosition(p)
+    if(!remoteSync.current&&realtime.current)void realtime.current.send({type:'playhead',time:p})
+    tracks.forEach(t=>{
+      const el=audio.current[t.id]
+      if(!el)return
+      if(p>=t.offset&&p<t.offset+t.duration){
+        el.currentTime=p-t.offset
+        if(playing&&activeTracks.some(a=>a.id===t.id))void el.play().catch(()=>{})
+      }else if(!el.paused)el.pause()
+    })
+  }
+  seekRef.current=seek
+  useEffect(()=>{
+    if(!playing||!realtime.current||remoteSync.current)return
+    const now=performance.now()
+    if(now-lastRealtimeBroadcast.current<250)return
+    lastRealtimeBroadcast.current=now
+    void realtime.current.send({type:'playhead',time:position})
+  },[playing,position])
   const importFiles=(files:FileList|File[])=>{
     const accepted=Array.from(files).filter(f=>f.type.startsWith('audio/')||/\.(mp3|wav|m4a|ogg|flac|aac|webm)$/i.test(f.name))
     if(!accepted.length){setNotice('Format non reconnu. Choisis un fichier audio.');return}
@@ -182,10 +280,11 @@ export function StudioApp() {
   }
   const togglePlay=async()=>{
     if(audioContext.current?.state==='suspended')await audioContext.current.resume()
-    if(playing){Object.values(audio.current).forEach(a=>a?.pause());setPlaying(false);return}
+    if(playing){Object.values(audio.current).forEach(a=>a?.pause());setPlaying(false);if(realtime.current)void realtime.current.send({type:'transport',time:position,playing:false});return}
     if(!activeTracks.length){setNotice('Importe une piste audio pour commencer.');return}
     if(position>=duration)seek(0)
     setPlaying(true)
+    if(realtime.current)void realtime.current.send({type:'transport',time:position>=duration?0:position,playing:true})
   }
   const startRec=async()=>{
     try{
@@ -210,11 +309,11 @@ export function StudioApp() {
     if(name?.trim())updateTrack(id,{name:name.trim()})
   }
   const remove=(id:string)=>{const t=tracks.find(x=>x.id===id);if(t)URL.revokeObjectURL(t.url);delete audio.current[id];setTracks(x=>x.filter(y=>y.id!==id));setNotice('Piste supprimée.')}
-  const loadProject=async(p:StoredProject)=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));setTracks(p.tracks.map(t=>({...t,url:URL.createObjectURL(t.blob)})));setProject(p);setBpm(p.bpm||120);setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Projet « '+p.name+' » ouvert.')}
-  const createProject=()=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));const p=newProject('Nouveau projet');setProject(p);setTracks([]);setBpm(120);setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Nouveau projet créé.')}
+  const loadProject=async(p:StoredProject)=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));setTracks(p.tracks.map(t=>({...t,url:URL.createObjectURL(t.blob)})));setProject(p);setBpm(p.bpm||120);setMastering(p.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75});setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Projet « '+p.name+' » ouvert.')}
+  const createProject=()=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));const p=newProject('Nouveau projet');setProject(p);setTracks([]);setBpm(120);setMastering({preset:'clean',intensity:35,bass:0,presence:1,loudness:75});setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Nouveau projet créé.')}
   const duplicateProject=async(p:StoredProject)=>{const copy={...p,id:crypto.randomUUID(),name:p.name+' — copie',updatedAt:Date.now()};await saveProject(copy);await refreshProjects();setNotice('Projet dupliqué.')}
   const removeProject=async(p:StoredProject)=>{if(!window.confirm('Supprimer définitivement « '+p.name+' » et ses fichiers audio ?'))return;await deleteProject(p.id);await refreshProjects();if(project.id===p.id)createProject();setNotice('Projet supprimé.')}
-  const exportMix=async()=>{try{setNotice('Rendu du mixage WAV…');const blob=await exportWav(tracks,master/100,effectTone,effectEcho);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(project.name||'SQD-STUDIO')+'.wav';a.click();URL.revokeObjectURL(url);setNotice('Mixage WAV exporté.')}catch(e){setNotice(e instanceof Error?e.message:'Échec de l’export WAV.')}}
+  const exportMix=async()=>{try{setNotice('Rendu du mixage WAV…');const blob=await exportWav(tracks,master/100,mastering);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(project.name||'SQD-STUDIO')+'.wav';a.click();URL.revokeObjectURL(url);setNotice('Mixage WAV exporté.')}catch(e){setNotice(e instanceof Error?e.message:'Échec de l’export WAV.')}}
 
   useEffect(()=>{
     const onKeyDown=(event:KeyboardEvent)=>{
@@ -227,7 +326,7 @@ export function StudioApp() {
       else if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='s'){
         event.preventDefault()
         if(saveTimer.current!==null){window.clearTimeout(saveTimer.current);saveTimer.current=null}
-        const snapshot={...project,name:project.name.trim()||'Sans titre',bpm,tracks:tracks.map(({url,...t})=>t)}
+        const snapshot={...project,name:project.name.trim()||'Sans titre',bpm,mastering,tracks:tracks.map(({url,...t})=>t)}
         void (async()=>{
           try{
             await saveProject(snapshot)
@@ -271,11 +370,11 @@ export function StudioApp() {
       <div className="project-title">{renaming?<input autoFocus value={project.name} onChange={e=>setProject(p=>({...p,name:e.target.value}))} onBlur={()=>setRenaming(false)} onKeyDown={e=>e.key==='Enter'&&setRenaming(false)}/>:<button className="project-name" onClick={()=>setRenaming(true)}>{project.name}<span className="tiny-dot"/></button>}<span className="saved"><span/> {saving}</span></div>
       <div className="top-actions"><button className="icon-btn" title="Aide" onClick={()=>setNotice('Astuce : clique sur la règle pour déplacer la tête de lecture.') }><CircleHelp size={17}/></button><button className="share-btn" onClick={()=>setShowProjects(true)}>Projets <span className="soon">LOCAL</span></button><button className="avatar" title="Déconnexion" onClick={()=>void supabase?.auth.signOut()}>S</button></div>
     </header>
-    <aside className="sidebar"><div className="side-label">ESPACE DE TRAVAIL</div><button className="side-item selected"><Layers3 size={17}/> Studio</button><button className="side-item" onClick={()=>{void refreshProjects();setShowProjects(true)}}><Disc3 size={17}/> Mes projets</button><button className="side-item" onClick={()=>setShowLibrary(true)}><Radio size={17}/> Bibliothèque</button><div className="side-separator"/><div className="side-label">OUTILS CRÉATIFS</div><button className="side-item" onClick={()=>setTab('Effets')}><SlidersHorizontal size={17}/> Effets audio</button><button className="side-item" onClick={()=>setNotice('Assistant IA : prépare une piste et indique le style recherché. La connexion à un service IA sera ajoutée ensuite.')}><Sparkles size={17}/> Assistant IA</button><div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-icon"><Zap size={16}/></div><strong>Le son de demain.</strong><p>Crée, enregistre et donne vie à tes idées.</p><span>V1 · EARLY ACCESS</span></div><button className="side-item muted-side" onClick={()=>setNotice('Paramètres à développer.')}><Settings2 size={17}/> Paramètres</button></div></aside>
+    <aside className="sidebar"><div className="side-label">ESPACE DE TRAVAIL</div><button className="side-item selected"><Layers3 size={17}/> Studio</button><button className="side-item" onClick={()=>{void refreshProjects();setShowProjects(true)}}><Disc3 size={17}/> Mes projets</button><button className="side-item" onClick={()=>setShowLibrary(true)}><Radio size={17}/> Bibliothèque</button><div className="side-separator"/><div className="side-label">OUTILS CRÉATIFS</div><button className="side-item" onClick={()=>setTab('Effets')}><SlidersHorizontal size={17}/> Effets audio</button><button className="side-item" onClick={()=>setTab('AutoPitch')} ><Mic size={17}/> AutoPitch</button><button className="side-item" onClick={()=>setNotice('Assistant IA : prépare une piste et indique le style recherché. La connexion à un service IA sera ajoutée ensuite.')}><Sparkles size={17}/> Assistant IA</button><div className="sidebar-bottom"><div className="upgrade-card"><div className="upgrade-icon"><Zap size={16}/></div><strong>Le son de demain.</strong><p>Crée, enregistre et donne vie à tes idées.</p><span>V1 · EARLY ACCESS</span></div><button className="side-item muted-side" onClick={()=>setNotice('Paramètres à développer.')}><Settings2 size={17}/> Paramètres</button></div></aside>
     <main className="main-content"><div className="welcome-row"><div><div className="eyebrow"><span className="live-dot"/> TON ESPACE DE CRÉATION</div><h1>Make some <em>noise.</em></h1><p className="subtitle">Chaque idée mérite son propre studio.</p></div><div className="welcome-actions"><button className="outline-btn" onClick={()=>setShowYoutube(true)}>YouTube / Beat</button><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer audio</button></div></div>
-      <section className="studio-panel"><div className="panel-head"><div className="panel-tabs">{['Pistes','Mixeur','Effets'].map(t=><button key={t} className={tab===t?'panel-tab active':'panel-tab'} onClick={()=>setTab(t)}>{t}</button>)}</div><div className="panel-tools"><span className="project-meta"><span className="tiny-dot"/> <input aria-label="BPM" type="number" min="40" max="240" value={bpm} onChange={e=>setBpm(Math.max(40,Math.min(240,Number(e.target.value)||120)))} style={{width:34,background:'transparent',border:0,color:'inherit',font:'inherit'}}/> BPM <i/> 4/4</span><button className="icon-btn" title="Zoom arrière" onClick={()=>setZoom(z=>Math.max(.5,z/1.25))}><ZoomOut size={16}/></button><button className="icon-btn" title="Zoom avant" onClick={()=>setZoom(z=>Math.min(4,z*1.25))}><ZoomIn size={16}/></button><button className="icon-btn" title="Plus" onClick={()=>setShowProjects(true)}><MoreHorizontal size={19}/></button></div></div>
+      <section className="studio-panel"><div className="panel-head"><div className="panel-tabs">{['Pistes','Mixeur','Effets','MIDI','AutoPitch','Mastering','Collaboration'].map(t=><button key={t} className={tab===t?'panel-tab active':'panel-tab'} onClick={()=>setTab(t)}>{t}</button>)}</div><div className="panel-tools"><span className="project-meta"><span className="tiny-dot"/> <input aria-label="BPM" type="number" min="40" max="240" value={bpm} onChange={e=>setBpm(Math.max(40,Math.min(240,Number(e.target.value)||120)))} style={{width:34,background:'transparent',border:0,color:'inherit',font:'inherit'}}/> BPM <i/> 4/4</span><button className="icon-btn" title="Zoom arrière" onClick={()=>setZoom(z=>Math.max(.5,z/1.25))}><ZoomOut size={16}/></button><button className="icon-btn" title="Zoom avant" onClick={()=>setZoom(z=>Math.min(4,z*1.25))}><ZoomIn size={16}/></button><button className="icon-btn" title="Plus" onClick={()=>setShowProjects(true)}><MoreHorizontal size={19}/></button></div></div>
       <div className="timeline"><div className="track-gutter"><span>PISTES</span><button title="Ajouter une piste" onClick={()=>fileInput.current?.click()}><Plus size={15}/></button></div><div className="ruler" onClick={timelineClick} style={{cursor:'crosshair'}}><div className="ruler-labels">{Array.from({length:8},(_,i)=><span key={i}>{fmt(i*5/zoom)}</span>)}</div><div className="playhead" onPointerDown={e=>{e.stopPropagation();dragging.current=true;e.currentTarget.setPointerCapture(e.pointerId)}} onPointerMove={e=>{if(dragging.current){const r=e.currentTarget.parentElement!.getBoundingClientRect();seek(((e.clientX-r.left)/r.width)*(40/zoom))}}} onPointerUp={()=>{dragging.current=false}} style={{left:(position/(40/zoom)*100)+'%',bottom:-650}}/></div></div>
-      {tab==='Effets'?<div className="mixer-view"><div className="mixer-channel"><span>FILTRE / TONALITÉ</span><input aria-label="Tonalité" type="range" min="0" max="100" value={effectTone} onChange={e=>setEffectTone(Number(e.target.value))}/><b>{effectTone<35?'Sombre':effectTone>75?'Brillant':'Équilibré'}</b></div><div className="mixer-channel"><span>ÉCHO / DELAY</span><input aria-label="Niveau d’écho" type="range" min="0" max="100" value={effectEcho} onChange={e=>setEffectEcho(Number(e.target.value))}/><b>{effectEcho}%</b></div><p className="modal-note">Le filtre et l’écho sont appliqués à la lecture et au rendu WAV.</p></div>:tab==='Pistes'?tracks.length===0?<div className="empty-workspace"><div className="empty-visual"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="empty-disc"><AudioLines size={34}/></div></div><h2>Ton prochain hit commence ici.</h2><p>Importe un son ou branche ton micro. Le reste, c’est toi qui le crées.</p><div className="empty-actions"><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer un audio</button><button className="record-btn" onClick={()=>void startRec()}><Mic size={16}/> Enregistrer au micro</button></div><span className="format-hint">WAV · MP3 · M4A · OGG · WEBM</span></div>:<div className="track-list">{tracks.map((t,i)=><div className="track-row" key={t.id} style={{outline:selected===t.id?'1px solid #8063c9':undefined}} onClick={()=>setSelected(t.id)}><div className="track-info"><div className="track-color" style={{background:t.color}}/><div className="track-text"><strong>{t.name}</strong><span>AUDIO · {fmt(t.duration)}</span></div><button className="mini-icon" title="Renommer la piste" onClick={e=>{e.stopPropagation();renameTrack(t.id)}}>Aa</button><button className="mini-icon" title="Dupliquer le clip" onClick={e=>{e.stopPropagation();duplicateTrack(t.id)}}><Copy size={13}/></button><button className="mini-icon" title="Muet" onClick={e=>{e.stopPropagation();updateTrack(t.id,{muted:!t.muted})}}>{t.muted?<VolumeX size={14}/>:<Volume2 size={14}/>}</button><button className="mini-icon" title="Solo" onClick={e=>{e.stopPropagation();updateTrack(t.id,{solo:!t.solo})}}>S</button><button className="mini-icon remove" title="Supprimer" onClick={e=>{e.stopPropagation();remove(t.id)}}><X size={14}/></button></div><div className="wave-area" style={{minWidth:0,overflow:'hidden'}}><div className="waveform" draggable onDragEnd={e=>{const r=e.currentTarget.parentElement!.getBoundingClientRect();updateTrack(t.id,{offset:Math.max(0,((e.clientX-r.left)/r.width)*(40/zoom))})}} style={{opacity:t.muted ? .25 : 1,marginLeft:(t.offset/(40/zoom)*100)+'%',width:Math.max(12,t.duration/(40/zoom)*100)+'%',minWidth:12}}>{(waveforms[t.id]||bars).map((h,j)=><span key={j} style={{height:h+'%',background:t.color}}/>)}</div><div className="clip-label">{t.name} · {fmt(t.offset)}</div><button className="mini-icon" title="Décaler -1 seconde" onClick={()=>updateTrack(t.id,{offset:Math.max(0,t.offset-1)})} style={{position:'absolute',right:35,top:8}}>−</button><button className="mini-icon" title="Décaler +1 seconde" onClick={()=>updateTrack(t.id,{offset:t.offset+1})} style={{position:'absolute',right:8,top:8}}>+</button></div><audio ref={el=>{audio.current[t.id]=el}} src={t.url} onLoadedMetadata={e=>updateTrack(t.id,{duration:e.currentTarget.duration})}/></div>)}<button className="add-track-row" onClick={()=>fileInput.current?.click()}><Plus size={15}/> Ajouter une piste audio</button></div>:<div className="mixer-view"><div className="mixer-channel"><span>MASTER</span><div className="meter">{Array.from({length:8},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={master} onChange={e=>setMaster(Number(e.target.value))}/><b>{master}%</b></div>{tracks.map(t=><div className="mixer-channel" key={t.id}><span>{t.name.toUpperCase()}</span><div className="meter">{Array.from({length:6},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={t.volume} onChange={e=>updateTrack(t.id,{volume:Number(e.target.value)})}/><b>{t.volume}%</b></div>)}</div>}
+      {tab==='MIDI'?<MidiStudio bpm={bpm} onCreate={(blob,notes)=>{const track=makeTrack(blob,'Instrument MIDI',tracks.length,position);track.midiNotes=notes;setTracks(current=>[...current,track]);setTab('Pistes');setNotice('Mélodie MIDI rendue en audio et ajoutée à la timeline.')}}/>:tab==='Collaboration'?<div className="mixer-view"><h2>Collaboration · travailler à plusieurs</h2><p className="modal-note">Invitations par e-mail avec lien sécurisé à durée limitée. Le destinataire doit se connecter avec cette adresse e-mail. Copie le lien et envoie-le toi-même. Quand cet onglet reste ouvert, la lecture/pause et la position du morceau se synchronisent entre les membres connectés. Les modifications de pistes et l'envoi automatique des e-mails ne sont pas encore synchronisés.</p>{!cloudUserId?<p className="auth-error">Connecte-toi à ton compte pour gérer les invitations cloud.</p>:<><div className="mixer-channel" style={{display:'grid',gridTemplateColumns:'minmax(160px,1fr) 140px auto',gap:12,alignItems:'end'}}><label>Adresse e-mail<input type="email" value={inviteEmail} onChange={e=>setInviteEmail(e.target.value)} placeholder="artiste@exemple.com"/></label><label>Permission<select value={inviteRole} onChange={e=>setInviteRole(e.target.value as 'editor'|'recorder'|'listener')}><option value="editor">Éditeur · modifier</option><option value="recorder">Enregistreur · accès projet (enregistrement à venir)</option><option value="listener">Auditeur · écouter</option></select></label><button className="primary-btn" disabled={collabBusy||!inviteEmail.trim()} onClick={()=>{setCollabBusy(true);void createProjectInvitation(supabase!,project.id,inviteEmail,inviteRole).then(result=>{setInviteUrl(result.url);setInviteEmail('');setNotice('Invitation créée. Copie le lien et envoie-le au collaborateur.');return refreshCollaboration()}).catch(error=>setNotice(error instanceof Error?error.message:'Création de l’invitation impossible.')).finally(()=>setCollabBusy(false))}}>＋ Inviter</button></div>{inviteUrl&&<div className="mixer-channel"><strong>Lien d’invitation</strong><input readOnly value={inviteUrl}/><button className="outline-btn" onClick={()=>{void navigator.clipboard.writeText(inviteUrl).then(()=>setNotice('Lien copié.')).catch(()=>setNotice('Copie impossible dans ce navigateur.'))}}>Copier le lien</button></div>}<h3>En ligne maintenant</h3>{onlineMembers.length===0?<p className="modal-note">Tu es connecté seul pour le moment, ou les autres membres ne sont pas encore connectés.</p>:onlineMembers.map(member=><div className="mixer-channel" key={member.userId}><span><i className="status-dot" /> {member.displayName}</span></div>)}<h3>Collaborateurs</h3>{collaborators.length===0?<p className="modal-note">Aucun collaborateur pour le moment.</p>:collaborators.map(member=><div className="mixer-channel" key={member.user_id} style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><span>{member.user_id.slice(0,8)}… · {member.role}</span><button className="mini-icon remove" title="Retirer ce collaborateur" onClick={()=>{void removeProjectCollaborator(supabase!,project.id,member.user_id).then(refreshCollaboration).catch(()=>setNotice('Suppression impossible.'))}}>Retirer</button></div>)}<h3>Invitations en attente</h3>{invitations.length===0?<p className="modal-note">Aucune invitation en attente.</p>:invitations.map(invite=><div className="mixer-channel" key={invite.id} style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}><span>{invite.email} · {invite.role} · expire le {new Date(invite.expires_at).toLocaleDateString('fr-FR')}</span><button className="mini-icon remove" onClick={()=>{void revokeProjectInvitation(supabase!,invite.id).then(refreshCollaboration).catch(()=>setNotice('Révocation impossible.'))}}>Révoquer</button></div>)}</>}</div>:tab==='Mastering'?<div className="mixer-view"><h2>Mastering · bus de sortie</h2><p className="modal-note">Traitement appliqué au mixage WAV exporté : égalisation, compression et limiteur de crête. Les réglages de mastering sont sauvegardés avec le projet. Le monitoring en direct n'est pas encore connecté.</p><label>Preset <select value={mastering.preset} onChange={e=>{const preset=e.target.value as 'clean'|'warm'|'loud';const values={clean:{intensity:25,bass:0,presence:1,loudness:72},warm:{intensity:42,bass:2,presence:-1,loudness:78},loud:{intensity:82,bass:1,presence:2,loudness:92}}[preset];setMastering({preset,...values})}}><option value="clean">Clean · équilibré</option><option value="warm">Warm · chaleureux</option><option value="loud">Loud · dense</option><option value="custom">Personnalisé</option></select></label><div className="mixer-channel"><label>Compression · {mastering.intensity}%<input type="range" min="0" max="100" value={mastering.intensity} onChange={e=>setMastering({...mastering,preset:'custom',intensity:Number(e.target.value)})}/></label><label>Graves · {mastering.bass.toFixed(1)} dB<input type="range" min="-6" max="6" step=".5" value={mastering.bass} onChange={e=>setMastering({...mastering,preset:'custom',bass:Number(e.target.value)})}/></label><label>Présence · {mastering.presence.toFixed(1)} dB<input type="range" min="-6" max="6" step=".5" value={mastering.presence} onChange={e=>setMastering({...mastering,preset:'custom',presence:Number(e.target.value)})}/></label></div><p className="modal-note">La chaîne d'export utilise un filtre passe-haut à 28 Hz, un shelf grave, une présence à 3,2 kHz, un compresseur et un limiteur de sécurité. Le niveau final reste dépendant du mixage source : vérifie toujours le rendu à l'écoute.</p><button className="primary-btn" onClick={()=>void exportMix()}><Download size={15}/> Exporter le master WAV</button></div>:tab==='AutoPitch'?<div className="mixer-view"><h2>AutoPitch · réglages vocaux</h2><p className="modal-note">Prépare la correction de justesse piste par piste. Ces paramètres sont sauvegardés avec le projet. Le moteur de correction audio temps réel et son rendu exporté restent à intégrer : aucun effet de correction n'est appliqué pour le moment.</p>{tracks.length===0?<p className="modal-note">Importe ou enregistre une piste vocale pour configurer AutoPitch.</p>:tracks.map(t=>{const pitch=t.pitchCorrection||{enabled:false,key:'C',scale:'major' as const,amount:75,speed:50,preset:'natural'};return <div className="mixer-channel" key={'pitch-'+t.id} style={{display:'grid',gridTemplateColumns:'minmax(120px,1fr) repeat(3,minmax(100px,1fr))',gap:12,alignItems:'center',marginBottom:12}}><div><strong>{t.name}</strong><label style={{display:'flex',gap:6,alignItems:'center',marginTop:8}}><input type="checkbox" checked={pitch.enabled} onChange={e=>updateTrack(t.id,{pitchCorrection:{...pitch,enabled:e.target.checked}})}/> Activer les réglages</label></div><label>Tonalité<select value={pitch.key} onChange={e=>updateTrack(t.id,{pitchCorrection:{...pitch,key:e.target.value}})}>{['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'].map(k=><option key={k} value={k}>{k}</option>)}</select></label><label>Gamme<select value={pitch.scale} onChange={e=>updateTrack(t.id,{pitchCorrection:{...pitch,scale:e.target.value as 'major'|'minor'|'chromatic'}})}><option value="major">Majeure</option><option value="minor">Mineure</option><option value="chromatic">Chromatique</option></select></label><label>Preset<select value={pitch.preset} onChange={e=>updateTrack(t.id,{pitchCorrection:{...pitch,preset:e.target.value}})}><option value="natural">Naturel</option><option value="rap">Rap mélodique</option><option value="pop">Pop moderne</option><option value="hard">Hard Tune</option></select></label><label>Intensité · {pitch.amount}%<input type="range" min="0" max="100" value={pitch.amount} onChange={e=>updateTrack(t.id,{pitchCorrection:{...pitch,amount:Number(e.target.value)}})}/></label><label>Vitesse · {pitch.speed}%<input type="range" min="0" max="100" value={pitch.speed} onChange={e=>updateTrack(t.id,{pitchCorrection:{...pitch,speed:Number(e.target.value)}})}/></label><span className="modal-note" style={{gridColumn:'1/-1'}}>Configuration enregistrée · traitement audio non encore actif</span></div>})}<p className="modal-note">Conseil : choisis la tonalité du morceau avant de régler l’intensité. Une vitesse faible conserve davantage les transitions naturelles ; une vitesse élevée vise un effet plus marqué une fois le moteur audio disponible.</p></div>:tab==='Effets'?<div className="mixer-view">{tracks.length===0?<p className="modal-note">Ajoute une piste audio pour régler ses effets.</p>:tracks.map(t=>{const fx=t.effects||defaultEffects;return <div className="mixer-channel" key={t.id} style={{display:'grid',gridTemplateColumns:'minmax(110px,1fr) repeat(4,minmax(90px,1fr))',gap:12,alignItems:'center'}}><strong>{t.name}</strong><label>Filtre <input aria-label={'Filtre '+t.name} type="range" min="0" max="100" value={fx.tone} onChange={e=>updateTrack(t.id,{effects:{...fx,tone:Number(e.target.value)}})}/></label><label>Écho <input aria-label={'Écho '+t.name} type="range" min="0" max="100" value={fx.echo} onChange={e=>updateTrack(t.id,{effects:{...fx,echo:Number(e.target.value)}})}/></label><label>Réverb. <input aria-label={'Réverbération '+t.name} type="range" min="0" max="100" value={fx.reverb} onChange={e=>updateTrack(t.id,{effects:{...fx,reverb:Number(e.target.value)}})}/></label><label>Pan <input aria-label={'Panoramique '+t.name} type="range" min="-100" max="100" value={fx.pan} onChange={e=>updateTrack(t.id,{effects:{...fx,pan:Number(e.target.value)}})}/></label></div>})}<p className="modal-note">Effets indépendants par piste : filtre, écho, réverbération et panoramique stéréo. Les réglages sont enregistrés avec le projet.</p><h3>Automation du volume</h3>{tracks.map(t=>{const points=t.volumeAutomation||[];return <div className="mixer-channel" key={'auto-'+t.id} style={{display:'grid',gridTemplateColumns:'minmax(120px,1fr) 1fr auto',gap:12,alignItems:'center'}}><strong>{t.name}</strong><span>{points.length?points.map(p=>fmt(p.time)+' · '+p.value+'%').join('  →  '):'Aucun point d’automation'}</span><button className="outline-btn" onClick={()=>{const next=[...points.filter(p=>Math.abs(p.time-position)>0.05),{time:Number(position.toFixed(2)),value:t.volume}].sort((x,y)=>x.time-y.time);updateTrack(t.id,{volumeAutomation:next});setNotice('Point d’automation ajouté à '+fmt(position)+'.')}}>＋ Point à {fmt(position)}</button>{points.length>0&&<button className="mini-icon remove" title="Effacer l’automation" onClick={()=>updateTrack(t.id,{volumeAutomation:[]})}>Effacer</button>}</div>})}<p className="modal-note">Déplace la tête de lecture, règle le volume de la piste dans le mixeur, puis ajoute un point. Pendant la lecture, le volume évolue progressivement entre les points.</p></div>:tab==='Pistes'?tracks.length===0?<div className="empty-workspace"><div className="empty-visual"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="empty-disc"><AudioLines size={34}/></div></div><h2>Ton prochain hit commence ici.</h2><p>Importe un son ou branche ton micro. Le reste, c’est toi qui le crées.</p><div className="empty-actions"><button className="primary-btn" onClick={()=>fileInput.current?.click()}><Import size={16}/> Importer un audio</button><button className="record-btn" onClick={()=>void startRec()}><Mic size={16}/> Enregistrer au micro</button></div><span className="format-hint">WAV · MP3 · M4A · OGG · WEBM</span></div>:<div className="track-list">{tracks.map((t,i)=><div className="track-row" key={t.id} style={{outline:selected===t.id?'1px solid #8063c9':undefined}} onClick={()=>setSelected(t.id)}><div className="track-info"><div className="track-color" style={{background:t.color}}/><div className="track-text"><strong>{t.name}</strong><span>AUDIO · {fmt(t.duration)}</span></div><button className="mini-icon" title="Renommer la piste" onClick={e=>{e.stopPropagation();renameTrack(t.id)}}>Aa</button><button className="mini-icon" title="Dupliquer le clip" onClick={e=>{e.stopPropagation();duplicateTrack(t.id)}}><Copy size={13}/></button><button className="mini-icon" title="Muet" onClick={e=>{e.stopPropagation();updateTrack(t.id,{muted:!t.muted})}}>{t.muted?<VolumeX size={14}/>:<Volume2 size={14}/>}</button><button className="mini-icon" title="Solo" onClick={e=>{e.stopPropagation();updateTrack(t.id,{solo:!t.solo})}}>S</button><button className="mini-icon remove" title="Supprimer" onClick={e=>{e.stopPropagation();remove(t.id)}}><X size={14}/></button></div><div className="wave-area" style={{minWidth:0,overflow:'hidden'}}><div className="waveform" draggable onDragEnd={e=>{const r=e.currentTarget.parentElement!.getBoundingClientRect();updateTrack(t.id,{offset:Math.max(0,((e.clientX-r.left)/r.width)*(40/zoom))})}} style={{opacity:t.muted ? .25 : 1,marginLeft:(t.offset/(40/zoom)*100)+'%',width:Math.max(12,t.duration/(40/zoom)*100)+'%',minWidth:12}}>{(waveforms[t.id]||bars).map((h,j)=><span key={j} style={{height:h+'%',background:t.color}}/>)}</div><div className="clip-label">{t.name} · {fmt(t.offset)}</div><button className="mini-icon" title="Décaler -1 seconde" onClick={()=>updateTrack(t.id,{offset:Math.max(0,t.offset-1)})} style={{position:'absolute',right:35,top:8}}>−</button><button className="mini-icon" title="Décaler +1 seconde" onClick={()=>updateTrack(t.id,{offset:t.offset+1})} style={{position:'absolute',right:8,top:8}}>+</button></div><audio ref={el=>{audio.current[t.id]=el}} src={t.url} onLoadedMetadata={e=>updateTrack(t.id,{duration:e.currentTarget.duration})}/></div>)}<button className="add-track-row" onClick={()=>fileInput.current?.click()}><Plus size={15}/> Ajouter une piste audio</button></div>:<div className="mixer-view"><div className="mixer-channel"><span>MASTER</span><div className="meter">{Array.from({length:8},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={master} onChange={e=>setMaster(Number(e.target.value))}/><b>{master}%</b></div>{tracks.map(t=><div className="mixer-channel" key={t.id}><span>{t.name.toUpperCase()}</span><div className="meter">{Array.from({length:6},(_,i)=><i key={i}/>)}</div><Volume2/><input type="range" min="0" max="100" value={t.volume} onChange={e=>updateTrack(t.id,{volume:Number(e.target.value)})}/><b>{t.volume}%</b></div>)}</div>}
       <div className="transport"><div className="transport-left"><button className="transport-icon" title="Retour au début" onClick={()=>seek(0)}>↤</button><button className="play-button" onClick={()=>void togglePlay()} title={playing?'Pause':'Lecture'}>{playing?<Pause size={19} fill="currentColor"/>:<Play size={19} fill="currentColor"/>}</button><button className={recording?'record-control recording':'record-control'} title={recording?'Arrêter':'Enregistrer'} onClick={recording?stopRec:()=>void startRec()}>{recording?<Square size={13} fill="currentColor"/>:<span/>}</button><div className="time-display">{fmt(position)} <span>/</span> {fmt(duration)}</div></div><div className="transport-center"><span className="transport-label">TEMPO</span><strong>{bpm}</strong><span className="transport-label">BPM</span><span className="transport-divider"/><span className="transport-label">MESURE</span><strong>4/4</strong></div><div className="transport-right"><Headphones size={16}/><input aria-label="Volume général" type="range" min="0" max="100" value={master} onChange={e=>setMaster(Number(e.target.value))}/><button className="export-btn" onClick={()=>void exportMix()}><Download size={15}/> Exporter WAV</button></div></div></section>
       <div className="bottom-grid"><div className="tip-card"><div className="tip-icon"><Sparkles size={17}/></div><div><strong>Un conseil pour commencer</strong><p>Raccourcis : Espace lecture/pause · R enregistrer · Ctrl+D dupliquer · Suppr supprimer · Ctrl+S sauvegarder.</p></div><span className="tip-number">V1.1</span></div><div className="status-card"><span className="status-pulse"/><div><strong>{saving}</strong><p>{cloudUserId ? 'Copie locale et synchronisation cloud activée.' : 'Projets et fichiers stockés dans ce navigateur.'}</p></div><span className="version-pill">V1.1</span></div></div>
       <footer><span>© 2026 SQD STUDIO</span><span>FAIT POUR LES CRÉATEURS, PAR LES CRÉATEURS.</span><button onClick={()=>setNotice('SQD STUDIO — version locale améliorée.')}><CircleHelp size={13}/> Besoin d’aide ?</button></footer>
