@@ -50,14 +50,34 @@ export function StudioApp() {
     if(!tracks.length)return
     const context=audioContext.current || new AudioContext()
     audioContext.current=context
+    const currentIds = new Set(tracks.map(track=>track.id))
+    Object.entries(effectNodes.current).forEach(([id,nodes])=>{
+      if(!currentIds.has(id)){
+        nodes.source.disconnect()
+        nodes.filter.disconnect()
+        nodes.delay.disconnect()
+        nodes.wet.disconnect()
+        delete effectNodes.current[id]
+      }
+    })
     tracks.forEach(track=>{
       const element=audio.current[track.id]
       if(element&&!effectNodes.current[track.id]){
-        try{effectNodes.current[track.id]=connectTrackEffects(element,context)}catch{/* already connected */}
+        try{effectNodes.current[track.id]=connectTrackEffects(element,context)}catch{/* browser may already own this media element source */}
       }
     })
     Object.values(effectNodes.current).forEach(nodes=>updateTrackEffects(nodes,effectTone,effectEcho))
   },[tracks,effectTone,effectEcho])
+  useEffect(()=>()=> {
+    Object.values(effectNodes.current).forEach(nodes=>{
+      nodes.source.disconnect()
+      nodes.filter.disconnect()
+      nodes.delay.disconnect()
+      nodes.wet.disconnect()
+    })
+    effectNodes.current={}
+    if(audioContext.current){void audioContext.current.close();audioContext.current=null}
+  },[])
   const waveformKey=tracks.map(t=>t.id+':'+t.blob.size).join('|')
   useEffect(()=>{
     let cancelled=false
