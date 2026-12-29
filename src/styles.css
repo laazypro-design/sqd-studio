@@ -61,3 +61,24 @@
 .collaboration-view>.mixer-channel>span{font:12px inherit;max-width:100%;overflow-wrap:anywhere}
 .collaboration-view .status-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#68d6a5;margin-right:7px}
 @media(max-width:620px){.collaboration-view{padding:18px 14px}.collaboration-view>h2{font-size:18px}.collaboration-view>.mixer-channel{align-items:stretch;flex-direction:column}.collaboration-view>.mixer-channel label{width:100%;flex-basis:auto}.collaboration-view>.mixer-channel>.primary-btn{align-self:flex-start}}
+
+
+/* Responsive studio tool panels: prevent mixer strip sizing from crushing controls. */
+.panel-tabs{min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:#51436d transparent}
+.panel-head{min-width:0;gap:12px}
+.panel-tools{flex-shrink:0}
+.mixer-view.autopitch-view,.mixer-view.effects-view,.mixer-view.mastering-view{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));align-content:start;align-items:start;gap:14px;overflow-x:hidden}
+.mixer-view.autopitch-view>h2,.mixer-view.autopitch-view>.modal-note,.mixer-view.effects-view>h2,.mixer-view.effects-view>.modal-note,.mixer-view.effects-view>h3,.mixer-view.mastering-view>h2,.mixer-view.mastering-view>.modal-note{grid-column:1/-1}
+.mixer-view.autopitch-view>.mixer-channel,.mixer-view.effects-view>.mixer-channel,.mixer-view.mastering-view>.mixer-channel{width:100%;max-width:none;min-width:0;min-height:0;flex:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));align-items:center;gap:14px;padding:18px}
+.mixer-view.autopitch-view>.mixer-channel>div:first-child,.mixer-view.autopitch-view>.mixer-channel>.modal-note{min-width:0}
+.mixer-view.autopitch-view>.mixer-channel strong,.mixer-view.effects-view>.mixer-channel strong{overflow-wrap:anywhere;word-break:break-word}
+.mixer-view.autopitch-view label,.mixer-view.effects-view label,.mixer-view.mastering-view label{display:flex;flex-direction:column;gap:8px;min-width:0;color:#bcb6c8;font-size:11px}
+.mixer-view.autopitch-view input:not([type=checkbox]),.mixer-view.effects-view input,.mixer-view.mastering-view input{width:100%;min-width:0}
+.mixer-view.autopitch-view select,.mixer-view.mastering-view select{width:100%;min-width:0;height:36px;border:1px solid #393544;border-radius:7px;background:#0f0f15;color:#eeeaf5;padding:0 8px}
+.mixer-view.effects-view>.mixer-channel{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}
+.mixer-view.effects-view>.mixer-channel>span{white-space:normal;overflow-wrap:anywhere}
+.mixer-view.mastering-view>.mixer-channel{grid-template-columns:repeat(auto-fit,minmax(160px,1fr))}
+.collaboration-view{width:100%;min-width:0}
+.collaboration-view>.mixer-channel{box-sizing:border-box}
+@media(max-width:900px){.main-content{padding:28px 18px 18px}.welcome-row{align-items:flex-start;gap:18px;flex-wrap:wrap}.welcome-actions{flex-wrap:wrap}.panel-head{height:auto;min-height:54px;align-items:stretch;flex-direction:column;padding:8px 12px}.panel-tabs{height:42px;gap:18px}.panel-tab{white-space:nowrap}.panel-tools{justify-content:flex-end;min-height:32px}.timeline,.track-row{grid-template-columns:140px minmax(0,1fr)}.transport{gap:10px;flex-wrap:wrap;height:auto;min-height:68px;padding:12px}.transport-center{order:3;width:100%;justify-content:center}}
+@media(max-width:620px){.sidebar{width:62px;padding:18px 7px}.sidebar .side-label,.sidebar .side-item:not(.selected),.upgrade-card,.side-separator{display:none}.sidebar .side-item.selected{font-size:0;justify-content:center;padding:0}.main-content{margin-left:62px;padding:18px 10px}.topbar{padding:0 12px;gap:10px}.project-title{min-width:0;flex:1}.saved{display:none}.welcome-row h1{font-size:28px}.welcome-actions{width:100%}.welcome-actions button{flex:1;justify-content:center}.studio-panel{border-radius:8px}.timeline,.track-row{grid-template-columns:105px minmax(0,1fr)}.track-info{padding:8px 5px;gap:4px;flex-wrap:wrap}.track-text{flex-basis:100%;order:-1}.track-info .mini-icon{padding:3px}.mixer-view.autopitch-view,.mixer-view.effects-view,.mixer-view.mastering-view{grid-template-columns:minmax(0,1fr);padding:16px 12px}.collaboration-view{padding:18px 12px}.transport-left,.transport-right{gap:7px}.export-btn{font-size:10px;padding:0 8px}}
