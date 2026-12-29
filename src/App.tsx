@@ -11,6 +11,13 @@ import { joinProjectRealtime, type CollaborationPresence } from './collaboration
 import { acceptProjectInvitation, createProjectInvitation, listProjectCollaborators, listProjectInvitations, removeProjectCollaborator, revokeProjectInvitation, type ProjectCollaborator, type ProjectInvitation } from './collaboration'
 
 type Track = StoredTrack & { url: string }
+type YouTubeResult = {
+  videoId: string
+  title: string
+  channelTitle: string
+  thumbnail: string
+  publishedAt: string
+}
 const defaultEffects = { tone: 100, echo: 0, reverb: 0, pan: 0 }
 const palette = ['#9b7bff', '#ff9d59', '#5ed7c1', '#ed7cb5', '#78a8ff']
 const bars = Array.from({ length: 180 }, (_, i) => 12 + ((i * 37 + i * i * 13) % 70))
@@ -40,6 +47,11 @@ export function StudioApp() {
   const [tab,setTab]=useState('Pistes'),[notice,setNotice]=useState('Bienvenue dans ton studio.')
   const [saving,setSaving]=useState('Sauvegarde locale'),[renaming,setRenaming]=useState(false)
   const [showProjects,setShowProjects]=useState(false),[showYoutube,setShowYoutube]=useState(false),[showLibrary,setShowLibrary]=useState(false),[youtube,setYoutube]=useState('')
+  const [youtubeQuery,setYoutubeQuery]=useState('')
+  const [youtubeResults,setYoutubeResults]=useState<YouTubeResult[]>([])
+  const [youtubeSearchBusy,setYoutubeSearchBusy]=useState(false)
+  const [youtubeSearchError,setYoutubeSearchError]=useState('')
+  const [selectedYoutubeId,setSelectedYoutubeId]=useState<string|null>(null)
   const [bpm,setBpm]=useState(120),[selected,setSelected]=useState<string|null>(null)
   const [mastering,setMastering]=useState<import('./persistence').MasteringSettings>(()=>project.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
   const [inviteEmail,setInviteEmail]=useState(''),[inviteRole,setInviteRole]=useState<'editor'|'recorder'|'listener'>('editor'),[inviteUrl,setInviteUrl]=useState(''),[collaborators,setCollaborators]=useState<ProjectCollaborator[]>([]),[invitations,setInvitations]=useState<ProjectInvitation[]>([]),[collabBusy,setCollabBusy]=useState(false),[onlineMembers,setOnlineMembers]=useState<CollaborationPresence[]>([])
@@ -363,7 +375,37 @@ export function StudioApp() {
       setNotice(names[kind]+' ajouté à la timeline.')
     }catch{setNotice('Impossible de générer ce sample dans ce navigateur.')}
   }
-  const addBeatViaFile=()=>{setShowYoutube(false);fileInput.current?.click();setNotice('Télécharge ou récupère légalement le beat auprès de son créateur, puis importe le fichier audio ici. SQD STUDIO ne télécharge pas les vidéos YouTube.')}
+  const searchYouTube=async()=>{
+    const query=youtubeQuery.trim()
+    if(!query)return
+    const apiKey=import.meta.env.VITE_YOUTUBE_API_KEY
+    if(!apiKey){setYoutubeSearchError('La recherche YouTube n’est pas encore configurée. Ajoute la clé API dans les secrets GitHub puis relance le déploiement.');return}
+    setYoutubeSearchBusy(true)
+    setYoutubeSearchError('')
+    setYoutubeResults([])
+    try{
+      const params=new URLSearchParams({part:'snippet',type:'video',maxResults:'10',q:query,videoEmbeddable:'true',safeSearch:'moderate',order:'relevance',key:apiKey})
+      const response=await fetch('https://www.googleapis.com/youtube/v3/search?'+params.toString())
+      const payload=await response.json() as {error?:{message?:string};items?:Array<{id?:{videoId?:string};snippet?:{title?:string;channelTitle?:string;publishedAt?:string;thumbnails?:{medium?:{url?:string};default?:{url?:string};high?:{url?:string}}}}>}
+      if(!response.ok)throw new Error(payload.error?.message||'La recherche YouTube a échoué. Vérifie la clé API et ses restrictions.')
+      const results=(payload.items||[]).flatMap(item=>{
+        const videoId=item.id?.videoId
+        if(!videoId)return []
+        return [{
+          videoId,
+          title:item.snippet?.title||'Vidéo sans titre',
+          channelTitle:item.snippet?.channelTitle||'Chaîne YouTube',
+          thumbnail:item.snippet?.thumbnails?.medium?.url||item.snippet?.thumbnails?.high?.url||item.snippet?.thumbnails?.default?.url||'',
+          publishedAt:item.snippet?.publishedAt||''
+        }]
+      })
+      setYoutubeResults(results)
+      if(!results.length)setYoutubeSearchError('Aucune vidéo trouvée. Essaie d’autres mots-clés.')
+    }catch(error){
+      setYoutubeSearchError(error instanceof Error?error.message:'Impossible de contacter YouTube. Réessaie dans un instant.')
+    }finally{setYoutubeSearchBusy(false)}
+  }
+  const addBeatViaFile=()=>{setShowYoutube(false);fileInput.current?.click();setNotice('Récupère légalement le beat auprès de son créateur, puis importe le fichier audio ici. SQD STUDIO ne télécharge pas les vidéos YouTube.')}
 
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="#" aria-label="SQD Studio accueil"><span className="brand-mark"><AudioLines size={21}/></span><span>SQD<span className="brand-light">STUDIO</span></span></a><div className="top-divider"/>
@@ -382,7 +424,15 @@ export function StudioApp() {
     <input ref={fileInput} className="hidden-input" type="file" accept="audio/*,.mp3,.wav,.m4a,.ogg,.flac,.aac" multiple onChange={e=>{if(e.target.files)importFiles(e.target.files);e.currentTarget.value=''}}/>
     {showProjects&&<div className="modal-backdrop" onClick={()=>setShowProjects(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Mes projets</h2><button className="icon-btn" onClick={()=>setShowProjects(false)}><X/></button></div><button className="primary-btn" onClick={createProject}><Plus size={16}/> Nouveau projet</button><div className="project-list">{projects.map(p=><div className="project-entry" key={p.id}><button className="project-open" onClick={()=>void loadProject(p)}><FolderOpen size={17}/><span><b>{p.name}</b><small>{p.tracks.length} piste(s) · modifié le {new Date(p.updatedAt).toLocaleString('fr-FR')}</small></span></button><button className="mini-icon" title="Dupliquer" onClick={()=>void duplicateProject(p)}><Copy size={15}/></button><button className="mini-icon remove" title="Supprimer" onClick={()=>void removeProject(p)}><Trash2 size={15}/></button></div>)}</div><p className="modal-note">{cloudUserId?'Ton compte est connecté. La synchronisation cloud est activée ; son état est indiqué en haut.':'Connecte-toi pour synchroniser tes projets et fichiers audio dans ton espace cloud.'}</p></div></div>}
     {showLibrary&&<div className="modal-backdrop" onClick={()=>setShowLibrary(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Bibliothèque de sons</h2><button className="icon-btn" onClick={()=>setShowLibrary(false)}><X/></button></div><p className="modal-note">Sons synthétiques générés directement dans ton navigateur, libres de droits car créés à la demande.</p><div className="project-list"><button className="primary-btn" onClick={()=>void addStarterSample('kick')}>＋ Kick</button><button className="primary-btn" onClick={()=>void addStarterSample('snare')}>＋ Snare</button><button className="primary-btn" onClick={()=>void addStarterSample('hat')}>＋ Hi-hat</button><button className="primary-btn" onClick={()=>void addStarterSample('bass')}>＋ Basse</button></div></div></div>}
-    {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Ajouter une référence YouTube</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div><label className="modal-label">Colle un lien YouTube</label><input className="modal-input" value={youtube} onChange={e=>setYoutube(e.target.value)} placeholder="https://youtube.com/watch?v=…"/>{youtube.trim()&&!getYouTubeVideoId(youtube)&&<p className="auth-error">Lien YouTube non reconnu. Utilise un lien youtube.com/watch, youtu.be, /shorts ou /live.</p>}{getYouTubeVideoId(youtube)&&<div style={{position:'relative',width:'100%',paddingTop:'56.25%',marginTop:14,background:'#08080c',borderRadius:8,overflow:'hidden'}}><iframe title="Lecteur YouTube" src={'https://www.youtube-nocookie.com/embed/'+getYouTubeVideoId(youtube)} style={{position:'absolute',inset:0,width:'100%',height:'100%',border:0}} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/></div>}<p className="modal-note">Le lecteur YouTube officiel te permet d'écouter la référence dans SQD STUDIO. YouTube ne fournit pas le fichier audio à mixer dans les pistes : pour éditer et mixer le son, importe un fichier audio que tu as le droit d'utiliser.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Fermer</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Choisir un fichier audio</button></div></div></div>}
+    {showYoutube&&<div className="modal-backdrop" onClick={()=>setShowYoutube(false)}><div className="modal-card" style={{width:'min(760px,94vw)',maxHeight:'90vh',overflowY:'auto'}} onClick={e=>e.stopPropagation()}><div className="modal-head"><h2>Découvrir des beats sur YouTube</h2><button className="icon-btn" onClick={()=>setShowYoutube(false)}><X/></button></div>
+      <p className="modal-note">Recherche des instrumentales, type beats et références par artiste ou par style.</p>
+      <label className="modal-label" htmlFor="youtube-keyword-search">Mots-clés</label><div style={{display:'flex',gap:8,alignItems:'center'}}><input id="youtube-keyword-search" className="modal-input" style={{flex:1,minWidth:0}} value={youtubeQuery} onChange={e=>setYoutubeQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void searchYouTube()}} placeholder="Ex. Tiakola type beat, Gazo drill instrumental…"/><button className="primary-btn" disabled={youtubeSearchBusy||!youtubeQuery.trim()} onClick={()=>void searchYouTube()}>{youtubeSearchBusy?'Recherche…':'Rechercher'}</button></div>
+      {youtubeSearchError&&<p className="auth-error" role="status">{youtubeSearchError}</p>}
+      {youtubeSearchBusy&&<p className="modal-note" role="status">Recherche des vidéos YouTube…</p>}
+      {youtubeResults.length>0&&<div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(210px,1fr))',gap:12,marginTop:16}}>{youtubeResults.map(video=><button key={video.videoId} type="button" onClick={()=>{setSelectedYoutubeId(video.videoId);setYoutube('');}} style={{display:'flex',flexDirection:'column',gap:8,padding:8,textAlign:'left',border:'1px solid #34313f',borderRadius:10,background:'#17151e',color:'inherit',cursor:'pointer',minWidth:0}}>{video.thumbnail&&<img src={video.thumbnail} alt="" loading="lazy" style={{width:'100%',aspectRatio:'16/9',objectFit:'cover',borderRadius:6}}/>}<strong style={{fontSize:13,lineHeight:1.35}}>{video.title}</strong><span style={{fontSize:12,color:'#aaa3b8'}}>{video.channelTitle}</span></button>)}</div>}
+      <div style={{marginTop:18,paddingTop:14,borderTop:'1px solid #34313f'}}><label className="modal-label">Ou colle directement un lien YouTube</label><input className="modal-input" value={youtube} onChange={e=>{setYoutube(e.target.value);setSelectedYoutubeId(null)}} placeholder="https://youtube.com/watch?v=…"/>{youtube.trim()&&!getYouTubeVideoId(youtube)&&<p className="auth-error">Lien YouTube non reconnu. Utilise un lien youtube.com/watch, youtu.be, /shorts ou /live.</p>}</div>
+      {(selectedYoutubeId||getYouTubeVideoId(youtube))&&<div style={{position:'relative',width:'100%',paddingTop:'56.25%',marginTop:14,background:'#08080c',borderRadius:8,overflow:'hidden'}}><iframe title="Lecteur YouTube" src={'https://www.youtube-nocookie.com/embed/'+(selectedYoutubeId||getYouTubeVideoId(youtube))} style={{position:'absolute',inset:0,width:'100%',height:'100%',border:0}} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowFullScreen referrerPolicy="strict-origin-when-cross-origin"/></div>}
+      <p className="modal-note">Tu peux écouter la référence avec le lecteur YouTube officiel. YouTube ne fournit pas directement le fichier audio à mixer : importe séparément un fichier que tu as le droit d'utiliser.</p><div className="modal-actions"><button className="outline-btn" onClick={()=>setShowYoutube(false)}>Fermer</button><button className="primary-btn" onClick={addBeatViaFile}><Import size={15}/> Importer un fichier audio autorisé</button></div></div></div>}
     <div className="toast" role="status"><span className="toast-mark"><AudioLines size={14}/></span>{notice}</div>
   </div>
 }
