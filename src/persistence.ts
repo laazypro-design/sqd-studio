@@ -21,6 +21,7 @@ export type StoredProject = {
   id: string; name: string; updatedAt: number; tracks: StoredTrack[]; bpm: number; meter: string;
   collaboration?: { mode: CollaborationMode; linkEnabled: boolean; linkToken?: string; }
   mastering?: MasteringSettings
+  youtubeVideoId?: string
 }
 const DB_NAME = 'sqd-studio-v1', STORE = 'projects';
 function openDb(): Promise<IDBDatabase> {
