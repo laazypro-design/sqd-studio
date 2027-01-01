@@ -174,10 +174,11 @@ export function StudioApp() {
   useEffect(()=>{if(cloudUserId)void refreshProjects()},[cloudUserId,refreshProjects])
   useEffect(()=>{
     if(!cloudUserId||!supabase)return
+    const client=supabase
     const token=new URLSearchParams(window.location.search).get('invite')
     if(!token)return
-    void acceptProjectInvitation(supabase,token).then(async projectId=>{
-      const sharedProjects=await listCloudProjects(supabase)
+    void acceptProjectInvitation(client,token).then(async projectId=>{
+      const sharedProjects=await listCloudProjects(client)
       const shared=sharedProjects.find(item=>item.id===projectId)
       if(!shared)throw new Error('Invitation acceptée, mais le projet partagé est introuvable. Demande au propriétaire de vérifier le partage.')
       await saveProject(shared)
