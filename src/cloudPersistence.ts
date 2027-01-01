@@ -23,16 +23,27 @@ const extensionFor = (track: StoredTrack) => {
 }
 
 export async function saveProjectToCloud(client: SupabaseClient, project: StoredProject, userId: string) {
-  const { error: initialProjectError } = await client.from('projects').upsert({
-    id: project.id,
-    user_id: userId,
-    name: project.name.trim().slice(0, 120) || 'Sans titre',
-    bpm: project.bpm,
-    time_signature: project.meter,
-    timeline_state: { tracks: [], meter: project.meter, mastering: project.mastering },
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'id' })
-  if (initialProjectError) throw initialProjectError
+  // Keep the original owner_id intact. Editors may update an existing project,
+  // but must never upsert it with their own user_id (which attempts an INSERT).
+  const { data: existingProject, error: lookupError } = await client
+    .from('projects')
+    .select('id,user_id')
+    .eq('id', project.id)
+    .maybeSingle()
+  if (lookupError) throw lookupError
+
+  if (!existingProject) {
+    const { error: createError } = await client.from('projects').insert({
+      id: project.id,
+      user_id: userId,
+      name: project.name.trim().slice(0, 120) || 'Sans titre',
+      bpm: project.bpm,
+      time_signature: project.meter,
+      timeline_state: { tracks: [], meter: project.meter, mastering: project.mastering },
+      updated_at: new Date().toISOString(),
+    })
+    if (createError) throw createError
+  }
 
   const tracks: CloudTrack[] = []
   for (const track of project.tracks) {
@@ -85,6 +96,9 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
   }
 
   const { error: finalProjectError } = await client.from('projects').update({
+    name: project.name.trim().slice(0, 120) || 'Sans titre',
+    bpm: project.bpm,
+    time_signature: project.meter,
     timeline_state: { tracks, meter: project.meter, mastering: project.mastering },
     updated_at: new Date().toISOString(),
   }).eq('id', project.id)
