@@ -59,7 +59,7 @@ export function StudioApp() {
   const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null)
   const recorder=useRef<MediaRecorder|null>(null),chunks=useRef<Blob[]>([]),stream=useRef<MediaStream|null>(null)
   const timer=useRef<number|null>(null),saveTimer=useRef<number|null>(null),dragging=useRef(false)
-  const realtime=useRef<ReturnType<typeof joinProjectRealtime>|null>(null),remoteSync=useRef(false),seekRef=useRef<(value:number)=>void>(()=>{}),lastRealtimeBroadcast=useRef(0)
+  const realtime=useRef<ReturnType<typeof joinProjectRealtime>|null>(null),remoteSync=useRef(false),applyingRemoteProject=useRef(false),seekRef=useRef<(value:number)=>void>(()=>{}),lastRealtimeBroadcast=useRef(0)
   const duration=Math.max(40,...tracks.map(t=>t.offset+t.duration))
   const soloExists=tracks.some(t=>t.solo)
   const activeTracks=useMemo(()=>tracks.filter(t=>!t.muted&&(!soloExists||t.solo)),[tracks,soloExists])
@@ -80,6 +80,25 @@ export function StudioApp() {
     void client.auth.getUser().then(({data})=>{
       if(!active||!data.user)return
       const session=joinProjectRealtime(client,project.id,{id:data.user.id,displayName:data.user.user_metadata?.display_name||data.user.email},members=>setOnlineMembers(members),signal=>{
+        if(signal.type==='project-updated'){
+          void listCloudProjects(client).then(async cloudProjects=>{
+            const latest=cloudProjects.find(item=>item.id===project.id)
+            if(!latest)return
+            applyingRemoteProject.current=true
+            Object.values(audio.current).forEach(element=>element?.pause())
+            tracks.forEach(track=>URL.revokeObjectURL(track.url))
+            setTracks(latest.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
+            setProject(latest)
+            setBpm(latest.bpm||120)
+            setMastering(latest.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
+            setPosition(0)
+            setPlaying(false)
+            setNotice('Projet actualisé depuis un collaborateur.')
+            await saveProject(latest)
+            window.setTimeout(()=>{applyingRemoteProject.current=false},800)
+          }).catch(()=>setNotice('Mise à jour collaborative reçue, mais le rechargement cloud a échoué.'))
+          return
+        }
         remoteSync.current=true
         seekRef.current(signal.time)
         if(signal.type==='transport'){
@@ -194,6 +213,7 @@ export function StudioApp() {
     })
   },[cloudUserId,refreshProjects])
   useEffect(()=>{
+    if(applyingRemoteProject.current){applyingRemoteProject.current=false;return}
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
     setSaving('Enregistrement…')
     saveTimer.current=window.setTimeout(async()=>{
@@ -203,7 +223,7 @@ export function StudioApp() {
         setProjects(await listProjects())
         if (supabase && cloudUserId) {
           setSaving('Synchronisation cloud…')
-          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud') }
+          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud'); if(realtime.current)void realtime.current.send({type:'project-updated',time:position}) }
           catch (error) { const detail=error&&typeof error==='object'&&'message' in error?String(error.message):typeof error==='string'?error:JSON.stringify(error); setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé : '+(detail||'erreur inconnue')+'. Ta copie locale est conservée.') }
         } else setSaving('Sauvegardé localement')
       } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
