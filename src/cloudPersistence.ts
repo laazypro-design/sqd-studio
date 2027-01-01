@@ -7,7 +7,7 @@ type CloudProjectRow = {
   name: string
   bpm: number
   time_signature: string
-  timeline_state: { tracks?: CloudTrack[]; meter?: string; mastering?: StoredProject['mastering'] }
+  timeline_state: { tracks?: CloudTrack[]; meter?: string; mastering?: StoredProject['mastering']; youtubeVideoId?: string }
   updated_at: string
 }
 
@@ -39,7 +39,7 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
       name: project.name.trim().slice(0, 120) || 'Sans titre',
       bpm: project.bpm,
       time_signature: project.meter,
-      timeline_state: { tracks: [], meter: project.meter, mastering: project.mastering },
+      timeline_state: { tracks: [], meter: project.meter, mastering: project.mastering, youtubeVideoId: project.youtubeVideoId },
       updated_at: new Date().toISOString(),
     })
     if (createError) throw createError
@@ -99,7 +99,7 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
     name: project.name.trim().slice(0, 120) || 'Sans titre',
     bpm: project.bpm,
     time_signature: project.meter,
-    timeline_state: { tracks, meter: project.meter, mastering: project.mastering },
+    timeline_state: { tracks, meter: project.meter, mastering: project.mastering, youtubeVideoId: project.youtubeVideoId },
     updated_at: new Date().toISOString(),
   }).eq('id', project.id)
   if (finalProjectError) throw finalProjectError
@@ -128,6 +128,7 @@ export async function listCloudProjects(client: SupabaseClient): Promise<StoredP
       bpm: row.bpm,
       meter: row.time_signature || row.timeline_state?.meter || '4/4',
       mastering: row.timeline_state?.mastering,
+      youtubeVideoId: row.timeline_state?.youtubeVideoId,
     })
   }
   return result
