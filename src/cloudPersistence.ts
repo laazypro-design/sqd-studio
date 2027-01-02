@@ -145,6 +145,53 @@ export async function saveProjectToCloud(
   }
 }
 
+export async function loadCloudProject(
+  client: SupabaseClient,
+  projectId: string,
+  currentTracks: StoredTrack[] = [],
+): Promise<StoredProject | null> {
+  const { data: row, error } = await client.from('projects')
+    .select('id,name,bpm,time_signature,timeline_state,updated_at')
+    .eq('id', projectId)
+    .maybeSingle()
+  if (error) throw error
+  if (!row) return null
+
+  const cloudRow = row as CloudProjectRow
+  const tracks: StoredTrack[] = []
+  for (const track of cloudRow.timeline_state?.tracks || []) {
+    const current = currentTracks.find(item => item.id === track.id)
+    let blob: Blob
+    if (current && track.contentHash) {
+      const digest = await crypto.subtle.digest('SHA-256', await current.blob.arrayBuffer())
+      const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      if (hash === track.contentHash) {
+        blob = current.blob
+      } else {
+        const { data, error: downloadError } = await client.storage.from('project-audio').download(track.storagePath)
+        if (downloadError) throw downloadError
+        blob = data
+      }
+    } else {
+      const { data, error: downloadError } = await client.storage.from('project-audio').download(track.storagePath)
+      if (downloadError) throw downloadError
+      blob = data
+    }
+    const { storagePath, contentHash, ...metadata } = track
+    tracks.push({ ...metadata, blob })
+  }
+  return {
+    id: cloudRow.id,
+    name: cloudRow.name,
+    updatedAt: new Date(cloudRow.updated_at).getTime(),
+    tracks,
+    bpm: cloudRow.bpm,
+    meter: cloudRow.time_signature || cloudRow.timeline_state?.meter || '4/4',
+    mastering: cloudRow.timeline_state?.mastering,
+    youtubeVideoId: cloudRow.timeline_state?.youtubeVideoId,
+  }
+}
+
 export async function listCloudProjects(client: SupabaseClient): Promise<StoredProject[]> {
   const { data: rows, error } = await client.from('projects')
     .select('id,name,bpm,time_signature,timeline_state,updated_at')
