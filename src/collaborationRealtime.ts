@@ -6,7 +6,7 @@ export type CollaborationPresence = {
   joinedAt: string
 }
 export type CollaborationSignal = {
-  type: 'playhead' | 'cursor' | 'transport'
+  type: 'playhead' | 'cursor' | 'transport' | 'project-updated'
   userId: string
   time: number
   playing?: boolean
