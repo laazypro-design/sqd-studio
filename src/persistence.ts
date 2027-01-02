@@ -51,7 +51,7 @@ export async function listProjects(): Promise<StoredProject[]> {
 }
 const backupSignature=(project:StoredProject)=>JSON.stringify({
   name:project.name,bpm:project.bpm,meter:project.meter,mastering:project.mastering,youtubeVideoId:project.youtubeVideoId,
-  tracks:project.tracks.map(track=>({id:track.id,name:track.name,size:track.blob.size,type:track.blob.type,duration:track.duration,offset:track.offset,trimStart:track.trimStart,trimEnd:track.trimEnd,volume:track.volume,muted:track.muted,solo:track.solo,fadeIn:track.fadeIn,fadeOut:track.fadeOut,effects:track.effects,volumeAutomation:track.volumeAutomation,effectAutomation:track.effectAutomation}))
+  tracks:project.tracks.map(track=>({id:track.id,name:track.name,size:track.blob.size,type:track.blob.type,duration:track.duration,offset:track.offset,trimStart:track.trimStart,trimEnd:track.trimEnd,volume:track.volume,muted:track.muted,solo:track.solo,fadeIn:track.fadeIn,fadeOut:track.fadeOut,effects:track.effects,volumeAutomation:track.volumeAutomation,effectAutomation:track.effectAutomation,pitchCorrection:track.pitchCorrection,midiNotes:track.midiNotes}))
 })
 export async function saveProject(project: StoredProject): Promise<void> {
   const db=await openDb()
