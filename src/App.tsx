@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
-import { deleteProject, listProjects, listProjectBackups, restoreProjectBackup, newProject, saveProject, type ProjectBackup, type StoredProject, type StoredTrack } from './persistence'
+import { deleteProject, listProjects, listProjectBackups, newProject, saveProject, type ProjectBackup, type StoredProject, type StoredTrack } from './persistence'
 import { deleteProjectFromCloud, listCloudProjects, saveProjectToCloud } from './cloudPersistence'
 import { exportWav, splitAudioBlob } from './audioEngine'
 import { supabase } from './lib/supabase'
