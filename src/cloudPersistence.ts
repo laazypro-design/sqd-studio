@@ -80,7 +80,7 @@ export async function saveProjectToCloud(
       tracks.push({ ...metadata, storagePath })
     }
 
-    const nextUpdatedAt = new Date(Date.now() + 1).toISOString()
+    const nextUpdatedAt = new Date(Math.max(Date.now(), existingProject ? new Date(existingProject.updated_at).getTime() + 1 : 0)).toISOString()
     const updateQuery = client.from('projects').update({
       name: project.name.trim().slice(0, 120) || 'Sans titre',
       bpm: project.bpm,
@@ -109,14 +109,14 @@ export async function saveProjectToCloud(
     }
 
     const { data: existingAssets, error: existingAssetsError } = await client
-      .from('project_assets').select('storage_path').eq('project_id', project.id)
+      .from('project_assets').select('storage_path').eq('project_id', project.id).eq('user_id', userId)
     if (existingAssetsError) throw existingAssetsError
     const currentPaths = new Set(tracks.map(track => track.storagePath))
     const stalePaths = (existingAssets || []).map(asset => asset.storage_path as string).filter(path => !currentPaths.has(path))
     if (stalePaths.length) {
       const { error: removeError } = await client.storage.from('project-audio').remove(stalePaths)
       if (removeError) throw removeError
-      const { error: deleteAssetsError } = await client.from('project_assets').delete().eq('project_id', project.id).in('storage_path', stalePaths)
+      const { error: deleteAssetsError } = await client.from('project_assets').delete().eq('project_id', project.id).eq('user_id', userId).in('storage_path', stalePaths)
       if (deleteAssetsError) throw deleteAssetsError
     }
     return nextUpdatedAt
