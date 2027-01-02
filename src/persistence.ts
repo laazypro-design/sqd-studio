@@ -10,6 +10,8 @@ export type StoredTrack = {
   volume: number; muted: boolean; solo: boolean; offset: number;
   fadeIn?: number
   fadeOut?: number
+  trimStart?: number
+  trimEnd?: number
   effects?: TrackEffects
   volumeAutomation?: AutomationPoint[]
   effectAutomation?: { time: number; tone?: number; echo?: number; reverb?: number }[]
