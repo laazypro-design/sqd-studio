@@ -83,6 +83,21 @@ export function StudioApp() {
       const session=joinProjectRealtime(client,project.id,{id:data.user.id,displayName:data.user.user_metadata?.display_name||data.user.email},members=>setOnlineMembers(members),signal=>{
         remoteSync.current=true
         seekRef.current(signal.time)
+        if(signal.type==='project-updated'){
+          void listCloudProjects(client).then(async cloudProjects=>{
+            const latest=cloudProjects.find(item=>item.id===project.id)
+            if(!latest)return
+            remoteSync.current=true
+            tracks.forEach(track=>URL.revokeObjectURL(track.url))
+            setProject(latest)
+            setTracks(latest.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
+            setBpm(latest.bpm||120)
+            setMastering(latest.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
+            window.setTimeout(()=>{remoteSync.current=false},1200)
+            setNotice('Modifications reçues d’un collaborateur.')
+          }).catch(()=>setNotice('Mise à jour du collaborateur reçue, mais le rechargement cloud a échoué.'))
+          return
+        }
         if(signal.type==='transport'){
           setPlaying(Boolean(signal.playing))
           if(!signal.playing)Object.values(audio.current).forEach(element=>element?.pause())
@@ -195,6 +210,7 @@ export function StudioApp() {
     })
   },[cloudUserId,refreshProjects])
   useEffect(()=>{
+    if(remoteSync.current)return
     if(saveTimer.current) window.clearTimeout(saveTimer.current)
     setSaving('Enregistrement…')
     saveTimer.current=window.setTimeout(async()=>{
@@ -204,7 +220,7 @@ export function StudioApp() {
         setProjects(await listProjects())
         if (supabase && cloudUserId) {
           setSaving('Synchronisation cloud…')
-          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud') }
+          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud'); if(realtime.current&&!remoteSync.current)void realtime.current.send({type:'project-updated',time:position,playing}) }
           catch (error) { const detail=error&&typeof error==='object'&&'message' in error?String(error.message):typeof error==='string'?error:JSON.stringify(error); setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé : '+(detail||'erreur inconnue')+'. Ta copie locale est conservée.') }
         } else setSaving('Sauvegardé localement')
       } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
