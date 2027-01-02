@@ -73,15 +73,14 @@ export function StudioApp() {
     setTracks(s.tracks);setBpm(s.bpm);setMaster(s.master);setMastering(s.mastering)
     setSelected(current=>s.tracks.some(t=>t.id===current)?current:null)
     setNotice('Modification restaurée.')
-    window.setTimeout(()=>{history.current.restoring=false},0)
   }
   const undo=()=>{
     const h=history.current
     if(h.timer!==null){window.clearTimeout(h.timer);h.timer=null}
-    if(!h.past.length)return
-    const current=makeSnapshot(),previous=h.past.pop()!
+    if(h.past.length<2)return
+    const current=h.past.pop()!,previous=h.past[h.past.length-1]
     h.future.push(current);applySnapshot(previous)
-    h.lastKey=snapshotKey(previous);setHistoryCount({undo:h.past.length,redo:h.future.length})
+    h.lastKey=snapshotKey(previous);setHistoryCount({undo:h.past.length-1,redo:h.future.length})
   }
   const redo=()=>{
     const h=history.current
@@ -425,7 +424,7 @@ export function StudioApp() {
     const h=history.current
     const snapshot=makeSnapshot()
     const key=snapshotKey(snapshot)
-    if(h.restoring){h.lastKey=key;return}
+    if(h.restoring){h.restoring=false;h.lastKey=key;setHistoryCount({undo:Math.max(0,h.past.length-1),redo:h.future.length});return}
     if(!h.lastKey){h.lastKey=key;h.past=[snapshot];return}
     if(key===h.lastKey)return
     if(h.timer!==null)window.clearTimeout(h.timer)
