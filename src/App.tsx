@@ -61,7 +61,7 @@ export function StudioApp() {
   const [mastering,setMastering]=useState<import('./persistence').MasteringSettings>(()=>project.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
   const [inviteEmail,setInviteEmail]=useState(''),[inviteRole,setInviteRole]=useState<'editor'|'recorder'|'listener'>('editor'),[inviteUrl,setInviteUrl]=useState(''),[collaborators,setCollaborators]=useState<ProjectCollaborator[]>([]),[invitations,setInvitations]=useState<ProjectInvitation[]>([]),[collabBusy,setCollabBusy]=useState(false),[onlineMembers,setOnlineMembers]=useState<CollaborationPresence[]>([])
   const audioContext=useRef<AudioContext|null>(null),effectNodes=useRef<Record<string,TrackEffectNodes>>({})
-  const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null),removeRef=useRef<(id:string)=>void>(()=>{}),tracksRef=useRef<Track[]>([])
+  const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null),removeRef=useRef<(id:string)=>void>(()=>{}),tracksRef=useRef<Track[]>([]),cloudVersions=useRef<Record<string,string>>({})
   const recorder=useRef<MediaRecorder|null>(null),chunks=useRef<Blob[]>([]),stream=useRef<MediaStream|null>(null)
   type EditSnapshot={projectId:string;tracks:Track[];bpm:number;master:number;mastering:import('./persistence').MasteringSettings}
   const history=useRef<{past:EditSnapshot[];future:EditSnapshot[];timer:number|null;restoring:boolean;lastKey:string}>({past:[],future:[],timer:null,restoring:false,lastKey:''})
@@ -170,6 +170,7 @@ export function StudioApp() {
             if(!latest)return
             remoteSync.current=true
             tracksRef.current.forEach(track=>URL.revokeObjectURL(track.url))
+            cloudVersions.current[latest.id]=new Date(latest.updatedAt).toISOString()
             setProject(latest)
             setTracks(latest.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
             setBpm(latest.bpm||120)
@@ -250,6 +251,7 @@ export function StudioApp() {
       try {
         const cloud = await listCloudProjects(supabase)
         setProjects(cloud.sort((a,b)=>b.updatedAt-a.updatedAt))
+        cloud.forEach(item=>{cloudVersions.current[item.id]=new Date(item.updatedAt).toISOString()})
         for (const item of cloud) await saveProject(item)
         setSaving('Projets chargés depuis le cloud')
       } catch (error) {
@@ -301,8 +303,8 @@ export function StudioApp() {
         setProjects(await listProjects())
         if (supabase && cloudUserId) {
           setSaving('Synchronisation cloud…')
-          try { await saveProjectToCloud(supabase,snapshot,cloudUserId); setSaving('Sauvegardé dans le cloud'); if(realtime.current&&!remoteSync.current)void realtime.current.send({type:'project-updated',time:position,playing}) }
-          catch (error) { const detail=error&&typeof error==='object'&&'message' in error?String(error.message):typeof error==='string'?error:JSON.stringify(error); setSaving('Sauvegardé localement'); setNotice('Cloud non synchronisé : '+(detail||'erreur inconnue')+'. Ta copie locale est conservée.') }
+          try { const version=await saveProjectToCloud(supabase,snapshot,cloudUserId,cloudVersions.current[project.id]); cloudVersions.current[project.id]=version; setSaving('Sauvegardé dans le cloud'); if(realtime.current&&!remoteSync.current)void realtime.current.send({type:'project-updated',time:position,playing}) }
+          catch (error) { const detail=error&&typeof error==='object'&&'message' in error?String(error.message):typeof error==='string'?error:JSON.stringify(error); setSaving('Sauvegardé localement'); setNotice((detail||'Erreur inconnue')+'. Ta copie locale est conservée. Recharge le projet avant de réessayer si un collaborateur l’a modifié.') }
         } else setSaving('Sauvegardé localement')
       } catch { setSaving('Échec de sauvegarde'); setNotice('Échec de sauvegarde : exporte tes fichiers audio pour éviter toute perte.') }
     },500)
@@ -535,6 +537,7 @@ export function StudioApp() {
       Object.values(audio.current).forEach(a=>a?.pause())
       tracks.forEach(t=>URL.revokeObjectURL(t.url))
       setTracks(source.tracks.map(t=>({...t,url:URL.createObjectURL(t.blob)})))
+      cloudVersions.current[source.id]=new Date(source.updatedAt).toISOString()
       setProject(source);setBpm(source.bpm||120)
       setMastering(source.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
       setPosition(0);setPlaying(false);setShowProjects(false)
