@@ -61,7 +61,7 @@ export function StudioApp() {
   const [mastering,setMastering]=useState<import('./persistence').MasteringSettings>(()=>project.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
   const [inviteEmail,setInviteEmail]=useState(''),[inviteRole,setInviteRole]=useState<'editor'|'recorder'|'listener'>('editor'),[inviteUrl,setInviteUrl]=useState(''),[collaborators,setCollaborators]=useState<ProjectCollaborator[]>([]),[invitations,setInvitations]=useState<ProjectInvitation[]>([]),[collabBusy,setCollabBusy]=useState(false),[onlineMembers,setOnlineMembers]=useState<CollaborationPresence[]>([])
   const audioContext=useRef<AudioContext|null>(null),effectNodes=useRef<Record<string,TrackEffectNodes>>({})
-  const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null),removeRef=useRef<(id:string)=>void>(()=>{})
+  const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null),removeRef=useRef<(id:string)=>void>(()=>{}),tracksRef=useRef<Track[]>([])
   const recorder=useRef<MediaRecorder|null>(null),chunks=useRef<Blob[]>([]),stream=useRef<MediaStream|null>(null)
   type EditSnapshot={projectId:string;tracks:Track[];bpm:number;master:number;mastering:import('./persistence').MasteringSettings}
   const history=useRef<{past:EditSnapshot[];future:EditSnapshot[];timer:number|null;restoring:boolean;lastKey:string}>({past:[],future:[],timer:null,restoring:false,lastKey:''})
@@ -141,6 +141,7 @@ export function StudioApp() {
     if(trimDrag.current?.pointerId===event.pointerId)trimDrag.current=null
   }
   const realtime=useRef<ReturnType<typeof joinProjectRealtime>|null>(null),remoteSync=useRef(false),seekRef=useRef<(value:number)=>void>(()=>{}),lastRealtimeBroadcast=useRef(0)
+  useEffect(()=>{tracksRef.current=tracks},[tracks])
   const duration=Math.max(40,...tracks.map(t=>t.offset+clipDuration(t)))
   const soloExists=tracks.some(t=>t.solo)
   const activeTracks=useMemo(()=>tracks.filter(t=>!t.muted&&(!soloExists||t.solo)),[tracks,soloExists])
@@ -154,7 +155,7 @@ export function StudioApp() {
   },[cloudUserId,project.id])
   useEffect(()=>{if(tab==='Collaboration')void refreshCollaboration()},[tab,refreshCollaboration])
   useEffect(()=>{
-    if(tab!=='Collaboration'||!supabase||!cloudUserId)return
+    if(!supabase||!cloudUserId)return
     const client=supabase
     let active=true
     let leave:(()=>Promise<unknown>)|undefined
@@ -168,7 +169,7 @@ export function StudioApp() {
             const latest=cloudProjects.find(item=>item.id===project.id)
             if(!latest)return
             remoteSync.current=true
-            tracks.forEach(track=>URL.revokeObjectURL(track.url))
+            tracksRef.current.forEach(track=>URL.revokeObjectURL(track.url))
             setProject(latest)
             setTracks(latest.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
             setBpm(latest.bpm||120)
@@ -188,7 +189,7 @@ export function StudioApp() {
       leave=session.leave
     }).catch(()=>setNotice('Présence en direct indisponible pour le moment.'))
     return ()=>{active=false;realtime.current=null;setOnlineMembers([]);if(leave)void leave()}
-  },[tab,cloudUserId,project.id])
+  },[cloudUserId,project.id])
 
   useEffect(()=>{
     if(!tracks.length)return
