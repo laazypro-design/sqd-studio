@@ -36,7 +36,16 @@ export function ProdCrate(){
     setBusy(false)
   },[])
   useEffect(()=>{void load()},[load])
-  const visible=useMemo(()=>rows.filter(r=>(folder==='Toutes'||r.folder===folder)&&(r.title+' '+r.channel_title+' '+r.tags.join(' ')+' '+r.notes).toLowerCase().includes(query.toLowerCase())),[rows,folder,query])
+  // Apply the admin channel policy to the visible library as well as to its controls.
+  const visible=useMemo(()=>{
+    const ruleByChannel=new Map(rules.map(rule=>[rule.channel_id,rule.allowed]))
+    return rows.filter(r=>{
+      const channelAllowed=mode==='allowlist'
+        ? Boolean(r.channel_id&&ruleByChannel.get(r.channel_id)===true)
+        : !r.channel_id||ruleByChannel.get(r.channel_id)!==false
+      return channelAllowed&&(folder==='Toutes'||r.folder===folder)&&(r.title+' '+r.channel_title+' '+r.tags.join(' ')+' '+r.notes).toLowerCase().includes(query.toLowerCase())
+    })
+  },[rows,rules,mode,folder,query])
   const update=async(id:string,patch:Partial<Prod>)=>{
     if(!supabase)return
     const {error}=await supabase.from('prod_library').update({...patch,updated_at:new Date().toISOString()}).eq('id',id)
