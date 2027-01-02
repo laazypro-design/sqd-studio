@@ -13,7 +13,7 @@ export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: M
     for (const track of active) decoded.push({track,buffer:await ctx.decodeAudioData(await track.blob.arrayBuffer())})
   } finally { await ctx.close() }
   const sampleRate = Math.max(44100, ...decoded.map(x => x.buffer.sampleRate))
-  const dryDuration = Math.max(...decoded.map(x => x.track.offset + x.buffer.duration))
+  const dryDuration = Math.max(...decoded.map(x => x.track.offset + Math.max(0,Math.min(x.buffer.duration,x.track.trimEnd??x.buffer.duration)-Math.max(0,Math.min(x.buffer.duration,x.track.trimStart||0)))))
   const hasTail = decoded.some(x => (x.track.effects?.echo||0)>0 || (x.track.effects?.reverb||0)>0)
   const duration = dryDuration + (hasTail ? 3 : 0)
   if (!Number.isFinite(duration) || duration <= 0) throw new Error('Durée du mixage invalide.')
@@ -29,9 +29,12 @@ export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: M
     const gain = output.createGain()
     const masterGain=clamp(master,0,1)
     const points=[...(track.volumeAutomation||[])].sort((a,b)=>a.time-b.time)
-    const start=Math.max(0,track.offset), end=start+buffer.duration
-    const fadeIn=Math.min(Math.max(0,track.fadeIn||0),buffer.duration)
-    const fadeOut=Math.min(Math.max(0,track.fadeOut||0),buffer.duration)
+    const sourceStart=clamp(track.trimStart||0,0,buffer.duration)
+    const sourceEnd=clamp(track.trimEnd??buffer.duration,sourceStart,buffer.duration)
+    const clipLength=Math.max(0,sourceEnd-sourceStart)
+    const start=Math.max(0,track.offset), end=start+clipLength
+    const fadeIn=Math.min(Math.max(0,track.fadeIn||0),clipLength)
+    const fadeOut=Math.min(Math.max(0,track.fadeOut||0),clipLength)
     const volumeAt=(time:number)=>{
       let value=track.volume
       if(points.length){
@@ -46,7 +49,7 @@ export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: M
       }
       const local=time-start
       const fadeInGain=fadeIn>0?clamp(local/fadeIn,0,1):1
-      const fadeOutGain=fadeOut>0?clamp((buffer.duration-local)/fadeOut,0,1):1
+      const fadeOutGain=fadeOut>0?clamp((clipLength-local)/fadeOut,0,1):1
       return clamp(value/100,0,1)*masterGain*fadeInGain*fadeOutGain
     }
     const automationTimes=[start,end,...(fadeIn>0?[start+fadeIn]:[]),...(fadeOut>0?[end-fadeOut]:[]),...points.map(point=>point.time).filter(time=>time>start&&time<end)]
@@ -65,7 +68,7 @@ export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: M
     source.connect(filter);filter.connect(gain);gain.connect(panner);panner.connect(masterBus)
     panner.connect(delay);delay.connect(echoWet);echoWet.connect(masterBus);delay.connect(feedback);feedback.connect(delay)
     panner.connect(convolver);convolver.connect(reverbWet);reverbWet.connect(masterBus)
-    source.start(Math.max(0,track.offset))
+    if(clipLength>0)source.start(Math.max(0,track.offset),sourceStart,clipLength)
   }
   if(mastering){
     const highpass=output.createBiquadFilter();highpass.type='highpass';highpass.frequency.value=28
