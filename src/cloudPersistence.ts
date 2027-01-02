@@ -115,10 +115,15 @@ export async function saveProjectToCloud(
     const currentPaths = new Set(tracks.map(track => track.storagePath))
     const stalePaths = (existingAssets || []).map(asset => asset.storage_path as string).filter(path => !currentPaths.has(path))
     if (stalePaths.length) {
+      // The new snapshot is already committed. Cleanup is best-effort: a cleanup
+      // failure must not make the caller believe the save failed or reuse an old version.
       const { error: removeError } = await client.storage.from('project-audio').remove(stalePaths)
-      if (removeError) throw removeError
-      const { error: deleteAssetsError } = await client.from('project_assets').delete().eq('project_id', project.id).eq('user_id', userId).in('storage_path', stalePaths)
-      if (deleteAssetsError) throw deleteAssetsError
+      if (removeError) {
+        console.warn('Cloud audio cleanup deferred:', removeError.message)
+      } else {
+        const { error: deleteAssetsError } = await client.from('project_assets').delete().eq('project_id', project.id).eq('user_id', userId).in('storage_path', stalePaths)
+        if (deleteAssetsError) console.warn('Cloud asset metadata cleanup deferred:', deleteAssetsError.message)
+      }
     }
     return nextUpdatedAt
   } catch (error) {
