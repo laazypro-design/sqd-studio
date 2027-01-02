@@ -67,7 +67,7 @@ export function StudioApp() {
   const history=useRef<{past:EditSnapshot[];future:EditSnapshot[];timer:number|null;restoring:boolean;lastKey:string}>({past:[],future:[],timer:null,restoring:false,lastKey:''})
   const [historyCount,setHistoryCount]=useState({undo:0,redo:0})
   const makeSnapshot=():EditSnapshot=>({projectId:project.id,tracks,bpm,master,mastering})
-  const snapshotKey=(s:EditSnapshot)=>JSON.stringify({projectId:s.projectId,bpm:s.bpm,master:s.master,mastering:s.mastering,tracks:s.tracks.map(t=>({id:t.id,name:t.name,duration:t.duration,offset:t.offset,trimStart:t.trimStart,trimEnd:t.trimEnd,volume:t.volume,muted:t.muted,solo:t.solo,fadeIn:t.fadeIn,fadeOut:t.fadeOut,effects:t.effects,volumeAutomation:t.volumeAutomation,effectAutomation:t.effectAutomation,blobSize:t.blob.size,blobType:t.blob.type}))})
+  const snapshotKey=(s:EditSnapshot)=>JSON.stringify({projectId:s.projectId,bpm:s.bpm,master:s.master,mastering:s.mastering,tracks:s.tracks.map(t=>({id:t.id,name:t.name,duration:t.duration,offset:t.offset,trimStart:t.trimStart,trimEnd:t.trimEnd,volume:t.volume,muted:t.muted,solo:t.solo,fadeIn:t.fadeIn,fadeOut:t.fadeOut,effects:t.effects,volumeAutomation:t.volumeAutomation,effectAutomation:t.effectAutomation,pitchCorrection:t.pitchCorrection,midiNotes:t.midiNotes,blobSize:t.blob.size,blobType:t.blob.type}))})
   const applySnapshot=(s:EditSnapshot)=>{
     history.current.restoring=true
     Object.values(audio.current).forEach(element=>element?.pause())
