@@ -1,7 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { StoredProject, StoredTrack } from './persistence'
 
-type CloudTrack = Omit<StoredTrack, 'blob'> & { storagePath: string }
+type CloudTrack = Omit<StoredTrack, 'blob'> & { storagePath: string; contentHash: string }
 type CloudProjectRow = {
   id: string
   name: string
@@ -37,7 +37,7 @@ export async function saveProjectToCloud(
 ): Promise<string> {
   const { data: existingProject, error: lookupError } = await client
     .from('projects')
-    .select('id,user_id,updated_at')
+    .select('id,user_id,updated_at,timeline_state')
     .eq('id', project.id)
     .maybeSingle()
   if (lookupError) throw lookupError
@@ -65,7 +65,17 @@ export async function saveProjectToCloud(
   const uploadedPaths: string[] = []
   let committed = false
   try {
+    const previousTracks = (existingProject?.timeline_state?.tracks || []) as CloudTrack[]
     for (const track of project.tracks) {
+      // Hash the actual bytes so unchanged clips keep their cloud object and do not upload again.
+      const digest = await crypto.subtle.digest('SHA-256', await track.blob.arrayBuffer())
+      const contentHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+      const previous = previousTracks.find(item => item.id === track.id)
+      const { blob, ...metadata } = track
+      if (previous?.contentHash === contentHash && previous.storagePath) {
+        tracks.push({ ...metadata, storagePath: previous.storagePath, contentHash })
+        continue
+      }
       // Versioned object paths prevent an uncommitted concurrent save from overwriting live audio.
       const storagePath = userId + '/' + project.id + '/' + track.id + '/' + saveId + '.' + extensionFor(track)
       const { error: uploadError } = await client.storage.from('project-audio').upload(storagePath, track.blob, {
@@ -74,8 +84,7 @@ export async function saveProjectToCloud(
       })
       if (uploadError) throw uploadError
       uploadedPaths.push(storagePath)
-      const { blob, ...metadata } = track
-      tracks.push({ ...metadata, storagePath })
+      tracks.push({ ...metadata, storagePath, contentHash })
     }
 
     const assets = tracks.map(track => ({
@@ -148,7 +157,7 @@ export async function listCloudProjects(client: SupabaseClient): Promise<StoredP
     for (const track of row.timeline_state?.tracks || []) {
       const { data, error: downloadError } = await client.storage.from('project-audio').download(track.storagePath)
       if (downloadError) throw downloadError
-      const { storagePath, ...metadata } = track
+      const { storagePath, contentHash, ...metadata } = track
       storedTracks.push({ ...metadata, blob: data })
     }
     result.push({
