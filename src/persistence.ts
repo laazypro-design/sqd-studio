@@ -93,13 +93,17 @@ export async function restoreProjectBackup(backupId:string):Promise<StoredProjec
   })
 }
 export async function deleteProject(id: string): Promise<void> {
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite');
-    tx.objectStore(STORE).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  const db=await openDb()
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction([STORE,BACKUPS],'readwrite')
+    tx.objectStore(STORE).delete(id)
+    const backups=tx.objectStore(BACKUPS)
+    const request=backups.getAll()
+    request.onsuccess=()=>{(request.result as ProjectBackup[]).filter(item=>item.projectId===id).forEach(item=>backups.delete(item.backupId))}
+    tx.oncomplete=()=>resolve()
+    tx.onerror=()=>reject(tx.error)
+    tx.onabort=()=>reject(tx.error)
+  })
 }
 export const newProject = (name = 'Nouveau projet'): StoredProject => ({
   id: crypto.randomUUID(), name, updatedAt: Date.now(), tracks: [], bpm: 120, meter: '4/4'
