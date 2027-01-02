@@ -8,6 +8,8 @@ export type TrackEffects = {
 export type StoredTrack = {
   id: string; name: string; blob: Blob; duration: number; color: string;
   volume: number; muted: boolean; solo: boolean; offset: number;
+  fadeIn?: number
+  fadeOut?: number
   effects?: TrackEffects
   volumeAutomation?: AutomationPoint[]
   effectAutomation?: { time: number; tone?: number; echo?: number; reverb?: number }[]

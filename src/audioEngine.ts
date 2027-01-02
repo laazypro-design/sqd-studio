@@ -29,11 +29,30 @@ export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: M
     const gain = output.createGain()
     const masterGain=clamp(master,0,1)
     const points=[...(track.volumeAutomation||[])].sort((a,b)=>a.time-b.time)
-    gain.gain.setValueAtTime(clamp(track.volume/100,0,1)*masterGain,0)
-    for(const point of points){
-      const at=Math.max(0,point.time)
-      gain.gain.linearRampToValueAtTime(clamp(point.value/100,0,1)*masterGain,at)
+    const start=Math.max(0,track.offset), end=start+buffer.duration
+    const fadeIn=Math.min(Math.max(0,track.fadeIn||0),buffer.duration)
+    const fadeOut=Math.min(Math.max(0,track.fadeOut||0),buffer.duration)
+    const volumeAt=(time:number)=>{
+      let value=track.volume
+      if(points.length){
+        if(time<=points[0].time)value=points[0].value
+        else if(time>=points[points.length-1].time)value=points[points.length-1].value
+        else{
+          const right=points.findIndex(point=>point.time>=time)
+          const left=points[right-1],next=points[right]
+          const ratio=(time-left.time)/Math.max(.0001,next.time-left.time)
+          value=left.value+(next.value-left.value)*ratio
+        }
+      }
+      const local=time-start
+      const fadeInGain=fadeIn>0?clamp(local/fadeIn,0,1):1
+      const fadeOutGain=fadeOut>0?clamp((buffer.duration-local)/fadeOut,0,1):1
+      return clamp(value/100,0,1)*masterGain*fadeInGain*fadeOutGain
     }
+    const automationTimes=[start,end,...(fadeIn>0?[start+fadeIn]:[]),...(fadeOut>0?[end-fadeOut]:[]),...points.map(point=>point.time).filter(time=>time>start&&time<end)]
+    const uniqueTimes=[...new Set(automationTimes)].sort((a,b)=>a-b)
+    gain.gain.setValueAtTime(volumeAt(start),start)
+    for(const at of uniqueTimes.slice(1))gain.gain.linearRampToValueAtTime(volumeAt(at),at)
     const panner = output.createStereoPanner(); panner.pan.value=clamp(fx.pan/100,-1,1)
     const delay = output.createDelay(1.5); delay.delayTime.value=0.28
     const echoWet = output.createGain(); echoWet.gain.value=clamp(fx.echo,0,100)/100*0.65
