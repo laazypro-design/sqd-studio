@@ -133,3 +133,45 @@ export async function listCloudProjects(client: SupabaseClient): Promise<StoredP
   }
   return result
 }
+
+/**
+ * Deletes a cloud project only when the signed-in user owns it.
+ * Audio objects and their asset rows are removed before the project row.
+ */
+export async function deleteProjectFromCloud(client: SupabaseClient, projectId: string, userId: string) {
+  const { data: project, error: projectError } = await client
+    .from('projects')
+    .select('id,user_id')
+    .eq('id', projectId)
+    .maybeSingle()
+  if (projectError) throw projectError
+  if (!project) throw new Error('Ce projet est introuvable dans le cloud.')
+  if (project.user_id !== userId) {
+    throw new Error('Seul le propriétaire peut supprimer définitivement ce projet partagé.')
+  }
+
+  const { data: assets, error: assetsError } = await client
+    .from('project_assets')
+    .select('storage_path')
+    .eq('project_id', projectId)
+  if (assetsError) throw assetsError
+
+  const paths = (assets || []).map(asset => asset.storage_path as string)
+  if (paths.length) {
+    const { error: storageError } = await client.storage.from('project-audio').remove(paths)
+    if (storageError) throw storageError
+  }
+
+  const { error: deleteAssetsError } = await client
+    .from('project_assets')
+    .delete()
+    .eq('project_id', projectId)
+  if (deleteAssetsError) throw deleteAssetsError
+
+  const { error: deleteProjectError } = await client
+    .from('projects')
+    .delete()
+    .eq('id', projectId)
+    .eq('user_id', userId)
+  if (deleteProjectError) throw deleteProjectError
+}
