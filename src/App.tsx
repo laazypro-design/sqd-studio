@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
 import { deleteProject, listProjects, newProject, saveProject, type StoredProject, type StoredTrack } from './persistence'
-import { listCloudProjects, saveProjectToCloud } from './cloudPersistence'
+import { deleteProjectFromCloud, listCloudProjects, saveProjectToCloud } from './cloudPersistence'
 import { exportWav } from './audioEngine'
 import { supabase } from './lib/supabase'
 import { connectTrackEffects, updateTrackEffects, type TrackEffectNodes } from './liveEffects'
@@ -355,8 +355,8 @@ export function StudioApp() {
     }
   }
   const createProject=()=>{Object.values(audio.current).forEach(a=>a?.pause());tracks.forEach(t=>URL.revokeObjectURL(t.url));const p=newProject('Nouveau projet');setProject(p);setTracks([]);setBpm(120);setMastering({preset:'clean',intensity:35,bass:0,presence:1,loudness:75});setPosition(0);setPlaying(false);setShowProjects(false);setNotice('Nouveau projet créé.')}
-  const duplicateProject=async(p:StoredProject)=>{const copy={...p,id:crypto.randomUUID(),name:p.name+' — copie',updatedAt:Date.now()};await saveProject(copy);await refreshProjects();setNotice('Projet dupliqué.')}
-  const removeProject=async(p:StoredProject)=>{if(!window.confirm('Supprimer définitivement « '+p.name+' » et ses fichiers audio ?'))return;await deleteProject(p.id);await refreshProjects();if(project.id===p.id)createProject();setNotice('Projet supprimé.')}
+  const duplicateProject=async(p:StoredProject)=>{try{const copy={...p,id:crypto.randomUUID(),name:p.name+' — copie',updatedAt:Date.now()};if(supabase&&cloudUserId)await saveProjectToCloud(supabase,copy,cloudUserId);await saveProject(copy);await refreshProjects();setNotice('Projet dupliqué et synchronisé'+(cloudUserId?' dans le cloud':' localement')+'.')}catch(error){setNotice('Duplication impossible : '+(error instanceof Error?error.message:'erreur inconnue'))}}
+  const removeProject=async(p:StoredProject)=>{if(!window.confirm('Supprimer définitivement « '+p.name+' » et ses fichiers audio ?'))return;try{if(supabase&&cloudUserId)await deleteProjectFromCloud(supabase,p.id,cloudUserId);await deleteProject(p.id);await refreshProjects();if(project.id===p.id)createProject();setNotice('Projet supprimé'+(cloudUserId?' du cloud et de cet appareil.':' de cet appareil.'))}catch(error){setNotice('Suppression impossible : '+(error instanceof Error?error.message:'erreur inconnue'))}}
   const exportMix=async()=>{try{setNotice('Rendu du mixage WAV…');const blob=await exportWav(tracks,master/100,mastering);const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=(project.name||'SQD-STUDIO')+'.wav';a.click();URL.revokeObjectURL(url);setNotice('Mixage WAV exporté.')}catch(e){setNotice(e instanceof Error?e.message:'Échec de l’export WAV.')}}
 
   useEffect(()=>{
