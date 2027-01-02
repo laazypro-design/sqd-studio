@@ -52,7 +52,9 @@ export function ProdCrate(){
   const saveMode=async(next:Mode)=>{
     if(!supabase)return
     setAdminBusy(true);setError('')
-    const {error}=await supabase.from('prod_channel_settings').upsert({mode:next,updated_at:new Date().toISOString()})
+    const {data:userData,error:userError}=await supabase.auth.getUser()
+    if(userError||!userData.user){setError('Connecte-toi pour modifier les règles des chaînes.');setAdminBusy(false);return}
+    const {error}=await supabase.from('prod_channel_settings').upsert({user_id:userData.user.id,mode:next,updated_at:new Date().toISOString()})
     if(error)setError(error.message);else setMode(next)
     setAdminBusy(false)
   }
@@ -61,7 +63,9 @@ export function ProdCrate(){
     const id=channelId.trim()
     if(!channelIdPattern.test(id)){setError('ID de chaîne invalide. Il doit commencer par UC et contenir son identifiant complet.');return}
     setAdminBusy(true);setError('')
-    const {error}=await supabase.from('prod_channel_rules').upsert({channel_id:id,channel_title:channelTitle.trim()||id,allowed:true},{onConflict:'user_id,channel_id'})
+    const {data:userData,error:userError}=await supabase.auth.getUser()
+    if(userError||!userData.user){setError('Connecte-toi pour modifier les règles des chaînes.');setAdminBusy(false);return}
+    const {error}=await supabase.from('prod_channel_rules').upsert({user_id:userData.user.id,channel_id:id,channel_title:channelTitle.trim()||id,allowed:true},{onConflict:'user_id,channel_id'})
     if(error)setError(error.message);else{setChannelId('');setChannelTitle('');await load()}
     setAdminBusy(false)
   }
