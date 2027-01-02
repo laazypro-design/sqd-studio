@@ -70,7 +70,10 @@ export function StudioApp() {
   const snapshotKey=(s:EditSnapshot)=>JSON.stringify({projectId:s.projectId,bpm:s.bpm,master:s.master,mastering:s.mastering,tracks:s.tracks.map(t=>({id:t.id,name:t.name,duration:t.duration,offset:t.offset,trimStart:t.trimStart,trimEnd:t.trimEnd,volume:t.volume,muted:t.muted,solo:t.solo,fadeIn:t.fadeIn,fadeOut:t.fadeOut,effects:t.effects,volumeAutomation:t.volumeAutomation,effectAutomation:t.effectAutomation,blobSize:t.blob.size,blobType:t.blob.type}))})
   const applySnapshot=(s:EditSnapshot)=>{
     history.current.restoring=true
-    setTracks(s.tracks);setBpm(s.bpm);setMaster(s.master);setMastering(s.mastering)
+    Object.values(audio.current).forEach(element=>element?.pause())
+    tracks.forEach(track=>URL.revokeObjectURL(track.url))
+    setTracks(s.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
+    setBpm(s.bpm);setMaster(s.master);setMastering(s.mastering)
     setSelected(current=>s.tracks.some(t=>t.id===current)?current:null)
     setNotice('Modification restaurée.')
   }
