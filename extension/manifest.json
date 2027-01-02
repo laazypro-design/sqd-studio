@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "SQD Crate — Beat Library",
+  "version": "1.0.0",
+  "description": "Enregistre tes productions YouTube dans ta bibliothèque SQD Studio.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://vyxnfyjxazsabhkcfevb.supabase.co/*"
+  ],
+  "action": {
+    "default_title": "Ajouter à SQD Crate",
+    "default_popup": "popup.html"
+  }
+}
