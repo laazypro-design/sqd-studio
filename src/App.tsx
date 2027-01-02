@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { AudioLines, CircleHelp, Disc3, Download, FileAudio, Headphones, Import, Layers3, Mic, MoreHorizontal, Pause, Play, Plus, Radio, Settings2, SlidersHorizontal, Sparkles, Square, Volume2, VolumeX, X, Zap, Copy, Trash2, FolderOpen, ZoomIn, ZoomOut, Scissors } from 'lucide-react'
 import { deleteProject, listProjects, listProjectBackups, newProject, saveProject, type ProjectBackup, type StoredProject, type StoredTrack } from './persistence'
-import { deleteProjectFromCloud, listCloudProjects, saveProjectToCloud } from './cloudPersistence'
+import { deleteProjectFromCloud, listCloudProjects, loadCloudProject, saveProjectToCloud } from './cloudPersistence'
 import { exportWav, splitAudioBlob } from './audioEngine'
 import { supabase } from './lib/supabase'
 import { connectTrackEffects, updateTrackEffects, type TrackEffectNodes } from './liveEffects'
@@ -165,18 +165,23 @@ export function StudioApp() {
         remoteSync.current=true
         seekRef.current(signal.time)
         if(signal.type==='project-updated'){
-          void listCloudProjects(client).then(async cloudProjects=>{
-            const latest=cloudProjects.find(item=>item.id===project.id)
+          void loadCloudProject(client,project.id,tracksRef.current).then(async latest=>{
             if(!latest)return
             remoteSync.current=true
-            tracksRef.current.forEach(track=>URL.revokeObjectURL(track.url))
+            const currentById=new Map(tracksRef.current.map(track=>[track.id,track]))
+            const nextTracks=latest.tracks.map(track=>{
+              const current=currentById.get(track.id)
+              return {...track,url:current&&current.blob===track.blob?current.url:URL.createObjectURL(track.blob)}
+            })
+            const retainedUrls=new Set(nextTracks.map(track=>track.url))
+            tracksRef.current.forEach(track=>{if(!retainedUrls.has(track.url))URL.revokeObjectURL(track.url)})
             cloudVersions.current[latest.id]=new Date(latest.updatedAt).toISOString()
             setProject(latest)
-            setTracks(latest.tracks.map(track=>({...track,url:URL.createObjectURL(track.blob)})))
+            setTracks(nextTracks)
             setBpm(latest.bpm||120)
             setMastering(latest.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
             window.setTimeout(()=>{remoteSync.current=false},1200)
-            setNotice('Modifications reçues d’un collaborateur.')
+            setNotice('Modifications reçues ; seules les pistes modifiées ont été rechargées.')
           }).catch(()=>setNotice('Mise à jour du collaborateur reçue, mais le rechargement cloud a échoué.'))
           return
         }
