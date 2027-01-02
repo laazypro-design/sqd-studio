@@ -67,3 +67,41 @@ export async function exportWav(tracks: StoredTrack[], master = 1, mastering?: M
   for(let i=0;i<frames;i++)for(let c=0;c<channels;c++){const sample=clamp(renderedChannels[c][i]||0,-1,1);view.setInt16(p,sample<0?sample*32768:sample*32767,true);p+=2}
   return new Blob([wav],{type:'audio/wav'})
 }
+
+
+/** Split an audio file at a time offset and return two independent WAV clips. */
+export async function splitAudioBlob(blob: Blob, splitAt: number): Promise<[Blob, Blob]> {
+  const context = new AudioContext()
+  let decoded: AudioBuffer
+  try {
+    decoded = await context.decodeAudioData(await blob.arrayBuffer())
+  } finally {
+    await context.close()
+  }
+  const point = Math.round(splitAt * decoded.sampleRate)
+  if (!Number.isFinite(point) || point < 1 || point >= decoded.length - 1) {
+    throw new Error('Place la tête de lecture à l’intérieur du clip pour le couper.')
+  }
+  const encode = (start: number, end: number) => {
+    const frames = end - start
+    const channels = decoded.numberOfChannels
+    const bytes = frames * channels * 2
+    const buffer = new ArrayBuffer(44 + bytes)
+    const view = new DataView(buffer)
+    writeString(view, 0, 'RIFF'); view.setUint32(4, 36 + bytes, true); writeString(view, 8, 'WAVE')
+    writeString(view, 12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true)
+    view.setUint16(22, channels, true); view.setUint32(24, decoded.sampleRate, true)
+    view.setUint32(28, decoded.sampleRate * channels * 2, true); view.setUint16(32, channels * 2, true)
+    view.setUint16(34, 16, true); writeString(view, 36, 'data'); view.setUint32(40, bytes, true)
+    let offset = 44
+    for (let frame = start; frame < end; frame++) {
+      for (let channel = 0; channel < channels; channel++) {
+        const sample = clamp(decoded.getChannelData(channel)[frame], -1, 1)
+        view.setInt16(offset, sample < 0 ? sample * 32768 : sample * 32767, true)
+        offset += 2
+      }
+    }
+    return new Blob([buffer], { type: 'audio/wav' })
+  }
+  return [encode(0, point), encode(point, decoded.length)]
+}
