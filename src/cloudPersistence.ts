@@ -43,9 +43,6 @@ export async function saveProjectToCloud(
   if (lookupError) throw lookupError
 
   if (existingProject && existingProject.user_id == null) throw new Error('Propriétaire du projet introuvable.')
-  if (existingProject && existingProject.user_id !== userId) {
-    // Editors can update shared projects through RLS; user_id remains unchanged.
-  }
   if (existingProject && (!expectedUpdatedAt || new Date(expectedUpdatedAt).getTime() !== new Date(existingProject.updated_at).getTime())) {
     throw new ProjectVersionConflictError()
   }
