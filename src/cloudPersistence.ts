@@ -63,6 +63,7 @@ export async function saveProjectToCloud(
   const saveId = crypto.randomUUID()
   const tracks: CloudTrack[] = []
   const uploadedPaths: string[] = []
+  let committed = false
   try {
     for (const track of project.tracks) {
       // Versioned object paths prevent an uncommitted concurrent save from overwriting live audio.
@@ -75,6 +76,21 @@ export async function saveProjectToCloud(
       uploadedPaths.push(storagePath)
       const { blob, ...metadata } = track
       tracks.push({ ...metadata, storagePath })
+    }
+
+    const assets = tracks.map(track => ({
+      project_id: project.id,
+      user_id: userId,
+      storage_path: track.storagePath,
+      file_name: track.name,
+      mime_type: project.tracks.find(item => item.id === track.id)?.blob.type || 'application/octet-stream',
+      size_bytes: project.tracks.find(item => item.id === track.id)?.blob.size || 0,
+    }))
+    // Prepare asset metadata before committing the project pointer. If this fails,
+    // the previous project snapshot continues to reference intact audio objects.
+    if (assets.length) {
+      const { error: assetError } = await client.from('project_assets').upsert(assets, { onConflict: 'storage_path' })
+      if (assetError) throw assetError
     }
 
     const nextUpdatedAt = new Date(Math.max(Date.now(), existingProject ? new Date(existingProject.updated_at).getTime() + 1 : 0)).toISOString()
@@ -91,19 +107,7 @@ export async function saveProjectToCloud(
     const { data: savedRows, error: finalProjectError } = await conditionalUpdate.select('id')
     if (finalProjectError) throw finalProjectError
     if (!savedRows?.length) throw new ProjectVersionConflictError()
-
-    const assets = tracks.map(track => ({
-      project_id: project.id,
-      user_id: userId,
-      storage_path: track.storagePath,
-      file_name: track.name,
-      mime_type: project.tracks.find(item => item.id === track.id)?.blob.type || 'application/octet-stream',
-      size_bytes: project.tracks.find(item => item.id === track.id)?.blob.size || 0,
-    }))
-    if (assets.length) {
-      const { error: assetError } = await client.from('project_assets').upsert(assets, { onConflict: 'storage_path' })
-      if (assetError) throw assetError
-    }
+    committed = true
 
     const { data: existingAssets, error: existingAssetsError } = await client
       .from('project_assets').select('storage_path').eq('project_id', project.id).eq('user_id', userId)
@@ -118,7 +122,8 @@ export async function saveProjectToCloud(
     }
     return nextUpdatedAt
   } catch (error) {
-    if (uploadedPaths.length) {
+    if (!committed && uploadedPaths.length) {
+      await client.from('project_assets').delete().eq('project_id', project.id).eq('user_id', userId).in('storage_path', uploadedPaths)
       await client.storage.from('project-audio').remove(uploadedPaths)
     }
     // A failed first save may have created an empty project row; keep it so the user can retry safely.
