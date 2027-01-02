@@ -34,6 +34,22 @@ jobs:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
           VITE_YOUTUBE_API_KEY: ${{ secrets.VITE_YOUTUBE_API_KEY }}
         run: npm run build
+      - name: Package SQD Crate Chrome extension
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          mkdir -p /tmp/sqd-crate
+          cp extension/manifest.json extension/popup.html extension/popup.css extension/popup.js extension/README.md /tmp/sqd-crate/
+          node -e "const fs=require('fs'); fs.writeFileSync('/tmp/sqd-crate/config.js', 'window.SQD_CONFIG = '+JSON.stringify({supabaseUrl:process.env.SUPABASE_URL,supabaseKey:process.env.SUPABASE_PUBLISHABLE_KEY})+';');"
+          cd /tmp
+          zip -r sqd-crate.zip sqd-crate
+      - name: Upload SQD Crate extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: sqd-crate-extension
+          path: /tmp/sqd-crate.zip
+          retention-days: 30
       - name: Upload Pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v3
