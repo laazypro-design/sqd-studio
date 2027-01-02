@@ -22,15 +22,30 @@ const extensionFor = (track: StoredTrack) => {
   return 'webm'
 }
 
-export async function saveProjectToCloud(client: SupabaseClient, project: StoredProject, userId: string) {
-  // Keep the original owner_id intact. Editors may update an existing project,
-  // but must never upsert it with their own user_id (which attempts an INSERT).
+export class ProjectVersionConflictError extends Error {
+  constructor() {
+    super('Ce projet a été modifié par un autre collaborateur. Recharge la dernière version avant de réessayer.')
+    this.name = 'ProjectVersionConflictError'
+  }
+}
+
+export async function saveProjectToCloud(
+  client: SupabaseClient,
+  project: StoredProject,
+  userId: string,
+  expectedUpdatedAt?: string,
+): Promise<string> {
   const { data: existingProject, error: lookupError } = await client
     .from('projects')
-    .select('id,user_id')
+    .select('id,user_id,updated_at')
     .eq('id', project.id)
     .maybeSingle()
   if (lookupError) throw lookupError
+
+  if (existingProject && existingProject.user_id == null) throw new Error('Propriétaire du projet introuvable.')
+  if (existingProject && (!expectedUpdatedAt || new Date(expectedUpdatedAt).getTime() !== new Date(existingProject.updated_at).getTime())) {
+    throw new ProjectVersionConflictError()
+  }
 
   if (!existingProject) {
     const { error: createError } = await client.from('projects').insert({
@@ -45,19 +60,38 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
     if (createError) throw createError
   }
 
+  const saveId = crypto.randomUUID()
   const tracks: CloudTrack[] = []
-  for (const track of project.tracks) {
-    const storagePath = userId + '/' + project.id + '/' + track.id + '.' + extensionFor(track)
-    const { error: uploadError } = await client.storage.from('project-audio').upload(storagePath, track.blob, {
-      upsert: true,
-      contentType: track.blob.type || 'application/octet-stream',
-    })
-    if (uploadError) throw uploadError
-    const { blob, ...metadata } = track
-    tracks.push({ ...metadata, storagePath })
-  }
+  const uploadedPaths: string[] = []
+  try {
+    for (const track of project.tracks) {
+      // Versioned object paths prevent an uncommitted concurrent save from overwriting live audio.
+      const storagePath = userId + '/' + project.id + '/' + track.id + '/' + saveId + '.' + extensionFor(track)
+      const { error: uploadError } = await client.storage.from('project-audio').upload(storagePath, track.blob, {
+        upsert: false,
+        contentType: track.blob.type || 'application/octet-stream',
+      })
+      if (uploadError) throw uploadError
+      uploadedPaths.push(storagePath)
+      const { blob, ...metadata } = track
+      tracks.push({ ...metadata, storagePath })
+    }
 
-  if (tracks.length) {
+    const nextUpdatedAt = new Date(Math.max(Date.now(), existingProject ? new Date(existingProject.updated_at).getTime() + 1 : 0)).toISOString()
+    const updateQuery = client.from('projects').update({
+      name: project.name.trim().slice(0, 120) || 'Sans titre',
+      bpm: project.bpm,
+      time_signature: project.meter,
+      timeline_state: { tracks, meter: project.meter, mastering: project.mastering, youtubeVideoId: project.youtubeVideoId },
+      updated_at: nextUpdatedAt,
+    }).eq('id', project.id)
+    const conditionalUpdate = existingProject
+      ? updateQuery.eq('updated_at', existingProject.updated_at)
+      : updateQuery
+    const { data: savedRows, error: finalProjectError } = await conditionalUpdate.select('id')
+    if (finalProjectError) throw finalProjectError
+    if (!savedRows?.length) throw new ProjectVersionConflictError()
+
     const assets = tracks.map(track => ({
       project_id: project.id,
       user_id: userId,
@@ -66,43 +100,30 @@ export async function saveProjectToCloud(client: SupabaseClient, project: Stored
       mime_type: project.tracks.find(item => item.id === track.id)?.blob.type || 'application/octet-stream',
       size_bytes: project.tracks.find(item => item.id === track.id)?.blob.size || 0,
     }))
-    const { error: assetError } = await client.from('project_assets').upsert(assets, { onConflict: 'storage_path' })
-    if (assetError) throw assetError
+    if (assets.length) {
+      const { error: assetError } = await client.from('project_assets').upsert(assets, { onConflict: 'storage_path' })
+      if (assetError) throw assetError
+    }
+
+    const { data: existingAssets, error: existingAssetsError } = await client
+      .from('project_assets').select('storage_path').eq('project_id', project.id).eq('user_id', userId)
+    if (existingAssetsError) throw existingAssetsError
+    const currentPaths = new Set(tracks.map(track => track.storagePath))
+    const stalePaths = (existingAssets || []).map(asset => asset.storage_path as string).filter(path => !currentPaths.has(path))
+    if (stalePaths.length) {
+      const { error: removeError } = await client.storage.from('project-audio').remove(stalePaths)
+      if (removeError) throw removeError
+      const { error: deleteAssetsError } = await client.from('project_assets').delete().eq('project_id', project.id).eq('user_id', userId).in('storage_path', stalePaths)
+      if (deleteAssetsError) throw deleteAssetsError
+    }
+    return nextUpdatedAt
+  } catch (error) {
+    if (uploadedPaths.length) {
+      await client.storage.from('project-audio').remove(uploadedPaths)
+    }
+    // A failed first save may have created an empty project row; keep it so the user can retry safely.
+    throw error
   }
-
-  // Remove storage objects and metadata for tracks deleted from the local project.
-  const { data: existingAssets, error: existingAssetsError } = await client
-    .from('project_assets')
-    .select('storage_path')
-    .eq('project_id', project.id)
-    .eq('user_id', userId)
-  if (existingAssetsError) throw existingAssetsError
-
-  const currentPaths = new Set(tracks.map(track => track.storagePath))
-  const stalePaths = (existingAssets || [])
-    .map(asset => asset.storage_path as string)
-    .filter(path => !currentPaths.has(path))
-
-  if (stalePaths.length) {
-    const { error: removeError } = await client.storage.from('project-audio').remove(stalePaths)
-    if (removeError) throw removeError
-    const { error: deleteAssetsError } = await client
-      .from('project_assets')
-      .delete()
-      .eq('project_id', project.id)
-      .eq('user_id', userId)
-      .in('storage_path', stalePaths)
-    if (deleteAssetsError) throw deleteAssetsError
-  }
-
-  const { error: finalProjectError } = await client.from('projects').update({
-    name: project.name.trim().slice(0, 120) || 'Sans titre',
-    bpm: project.bpm,
-    time_signature: project.meter,
-    timeline_state: { tracks, meter: project.meter, mastering: project.mastering, youtubeVideoId: project.youtubeVideoId },
-    updated_at: new Date().toISOString(),
-  }).eq('id', project.id)
-  if (finalProjectError) throw finalProjectError
 }
 
 export async function listCloudProjects(client: SupabaseClient): Promise<StoredProject[]> {
