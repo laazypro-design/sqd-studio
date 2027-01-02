@@ -61,7 +61,7 @@ export function StudioApp() {
   const [mastering,setMastering]=useState<import('./persistence').MasteringSettings>(()=>project.mastering||{preset:'clean',intensity:35,bass:0,presence:1,loudness:75})
   const [inviteEmail,setInviteEmail]=useState(''),[inviteRole,setInviteRole]=useState<'editor'|'recorder'|'listener'>('editor'),[inviteUrl,setInviteUrl]=useState(''),[collaborators,setCollaborators]=useState<ProjectCollaborator[]>([]),[invitations,setInvitations]=useState<ProjectInvitation[]>([]),[collabBusy,setCollabBusy]=useState(false),[onlineMembers,setOnlineMembers]=useState<CollaborationPresence[]>([])
   const audioContext=useRef<AudioContext|null>(null),effectNodes=useRef<Record<string,TrackEffectNodes>>({})
-  const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null)
+  const audio=useRef<Record<string,HTMLAudioElement|null>>({}),fileInput=useRef<HTMLInputElement>(null),removeRef=useRef<(id:string)=>void>(()=>{})
   const recorder=useRef<MediaRecorder|null>(null),chunks=useRef<Blob[]>([]),stream=useRef<MediaStream|null>(null)
   const timer=useRef<number|null>(null),saveTimer=useRef<number|null>(null),dragging=useRef(false)
   const trimDrag=useRef<{id:string;edge:'start'|'end';pointerId:number;startX:number;initial:number;secondsPerPixel:number}|null>(null)
@@ -420,12 +420,12 @@ export function StudioApp() {
       if(event.key==='Delete'||event.key==='Backspace'){
         if(!selected)return
         event.preventDefault()
-        remove(selected)
+        removeRef.current(selected)
       }
     }
     window.addEventListener('keydown',onKeyDown)
     return()=>window.removeEventListener('keydown',onKeyDown)
-  },[togglePlay,seek,position,duration,selected,remove])
+  },[togglePlay,seek,position,duration,selected])
 
   const splitTrack=async(id:string)=>{
     const source=tracks.find(track=>track.id===id)
@@ -461,6 +461,7 @@ export function StudioApp() {
     if(name?.trim())updateTrack(id,{name:name.trim()})
   }
   const remove=(id:string)=>{const t=tracks.find(x=>x.id===id);if(t)URL.revokeObjectURL(t.url);delete audio.current[id];setTracks(x=>x.filter(y=>y.id!==id));setNotice('Piste supprimée.')}
+  removeRef.current=remove
   const loadProject=async(p:StoredProject)=>{
     try {
       let source=p
